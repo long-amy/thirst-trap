@@ -11,9 +11,11 @@ async function check(name, fn) {
   catch (e) { console.log(`  FAIL  ${name}\n        ${String(e).split('\n')[0]}`); fail++; }
 }
 
+// emulators:exec sets FIRESTORE_EMULATOR_HOST; fall back to the default port.
+const [emuHost, emuPort] = (process.env.FIRESTORE_EMULATOR_HOST || '127.0.0.1:8080').split(':');
 const env = await initializeTestEnvironment({
   projectId: 'thirst-trap-test',
-  firestore: { rules: readFileSync('firestore.rules', 'utf8'), host: '127.0.0.1', port: 8080 },
+  firestore: { rules: readFileSync('firestore.rules', 'utf8'), host: emuHost, port: Number(emuPort) },
 });
 
 // Seed: amy in household A, stranger in household B, one plant in each.
@@ -84,6 +86,27 @@ await check('newbie can create their own household', () =>
   assertSucceeds(setDoc(doc(newbie, 'households/CCC333'), { name: 'New', members: ['newbie'] })));
 await check('newbie CANNOT create a household owned by someone else', () =>
   assertFails(setDoc(doc(newbie, 'households/DDD444'), { name: 'X', members: ['amy'] })));
+
+console.log('\n--- household membership can\'t be hijacked ---');
+await env.withSecurityRulesDisabled(async ctx => {
+  const db = ctx.firestore();
+  await setDoc(doc(db, 'households/SOLO01'), { name: 'Solo', members: ['owner'] });
+  await setDoc(doc(db, 'households/SOLO02'), { name: 'Solo2', members: ['owner2'] });
+});
+const intruder = env.authenticatedContext('intruder').firestore();
+const pujan = env.authenticatedContext('pujan').firestore();
+await check('joiner CANNOT replace the only member of a 1-member household', () =>
+  assertFails(updateDoc(doc(intruder, 'households/SOLO01'), { members: ['intruder'] })));
+await check('joiner CANNOT change other fields while joining', () =>
+  assertFails(updateDoc(doc(intruder, 'households/SOLO01'), { members: ['owner', 'intruder'], name: 'Mine' })));
+await check('joiner can join a 1-member household normally (append self)', () =>
+  assertSucceeds(updateDoc(doc(intruder, 'households/SOLO02'), { members: ['owner2', 'intruder'] })));
+await check('member CANNOT remove the other member', () =>
+  assertFails(updateDoc(doc(amy, 'households/' + HOUSE_A), { members: ['amy'] })));
+await check('member can still rename the household', () =>
+  assertSucceeds(updateDoc(doc(amy, 'households/' + HOUSE_A), { name: 'Amy & Pujan' })));
+await check('member can remove themselves (leave)', () =>
+  assertSucceeds(updateDoc(doc(pujan, 'households/' + HOUSE_A), { members: ['amy'] })));
 
 console.log(`\n${pass} passed, ${fail} failed\n`);
 await env.cleanup();
