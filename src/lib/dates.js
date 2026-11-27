@@ -10,9 +10,18 @@ export const CARE_COLORS = {
   water: '#5ba3be',
   fertilizer: '#c06080',
   check: '#8eb85a',
+  rain: '#8f9fc4',
   ok: '#4caf50',
   late: '#e07b39',
   muted: '#a8c5a0',
+};
+
+/** How each kind of care log is shown in the calendar's day list and remove sheet. */
+export const ENTRY_META = {
+  water: { color: CARE_COLORS.water, icon: '💧', label: 'Watering', past: 'Watered', text: by => `${by || 'Someone'} watered` },
+  rain: { color: CARE_COLORS.rain, icon: '🌧️', label: 'Rain', past: 'Rained', text: by => `Rained (logged by ${by || 'someone'})` },
+  fertilizer: { color: CARE_COLORS.fertilizer, icon: '🌿', label: 'Feeding', past: 'Fed', text: by => `${by || 'Someone'} fertilized` },
+  check: { color: CARE_COLORS.check, icon: '✓', label: 'Check', past: 'Checked', text: by => `${by || 'Someone'} checked` },
 };
 
 export function toDate(ts) {
@@ -82,9 +91,10 @@ export function agoLabel(days) {
  *   'due'   — due today
  *   'ok'    — due tomorrow or later
  */
-export function wateringStatus(plant, lastWateredTs, lastCheckedTs) {
+export function wateringStatus(plant, lastWateredTs, lastCheckedTs, { rained = false } = {}) {
   const interval = plant?.waterIntervalDays || null;
   const ago = daysSince(lastWateredTs);
+  const waterIcon = rained ? '🌧️' : '💧';
   const checkedAfterWatering =
     !!lastCheckedTs && secondsOf(lastCheckedTs) > secondsOf(lastWateredTs);
 
@@ -102,9 +112,9 @@ export function wateringStatus(plant, lastWateredTs, lastCheckedTs) {
       daysUntil: null,
       checkedAfterWatering,
       state: 'unset',
-      label: ago === null ? 'Never watered' : ago === 0 ? 'Watered today' : agoLabel(ago),
+      label: ago === null ? 'Never watered' : ago === 0 ? (rained ? 'Rained today' : 'Watered today') : agoLabel(ago),
       shortLabel: ago === null ? 'Never' : ago === 0 ? 'Today' : `${ago}d ago`,
-      icon: checkedAfterWatering ? '✓' : '💧',
+      icon: checkedAfterWatering ? '✓' : waterIcon,
       color: ago === null ? CARE_COLORS.late : CARE_COLORS.ok,
     };
   }
@@ -134,10 +144,15 @@ export function wateringStatus(plant, lastWateredTs, lastCheckedTs) {
     state,
     label: state === 'never' ? 'Never watered' : dueLabel(until),
     shortLabel: state === 'never' ? 'Never' : dueLabel(until, { short: true }),
-    icon: state === 'ok' && checkedAfterWatering ? '✓' : '💧',
+    icon: state === 'ok' && checkedAfterWatering ? '✓' : waterIcon,
     color,
   };
 }
+
+// Rain is stored as a wateringLogs entry with source: 'rain', so it resets the
+// schedule everywhere (grid, Thirst Quencher, reminder function) without any
+// extra plumbing. It's left out of watering counts and averages.
+export const isRainLog = log => log?.source === 'rain';
 
 /** Same shape as wateringStatus, for the fertilizer schedule. */
 export function fertilizerStatus(plant, lastFertilizedTs) {

@@ -3,6 +3,7 @@
 // Quencher, and the reminder notifications.
 
 export const ARCHIVE_REASONS = [
+  { key: 'season', label: 'End of season', icon: '🍂' },
   { key: 'replanted', label: 'Re-potted / replanted', icon: '🪴' },
   { key: 'propagated', label: 'Became a propagation', icon: '🌱' },
   { key: 'given', label: 'Given away', icon: '🎁' },

@@ -2,19 +2,22 @@ import { useState, useEffect } from 'react';
 import { collection, query, where, onSnapshot, addDoc, serverTimestamp, doc, updateDoc, deleteField, Timestamp } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import { format, isSameDay, isAfter, startOfDay, isToday } from 'date-fns';
-import { toDate, startOfLocalDay, wateringStatus, fertilizerStatus, CARE_COLORS } from '../lib/dates';
+import { toDate, startOfLocalDay, wateringStatus, fertilizerStatus, isRainLog, ENTRY_META, CARE_COLORS } from '../lib/dates';
 import { useBackGuard } from '../hooks/useBackGuard';
 import CareCalendar from './CareCalendar';
+import EditLogSheet from './EditLogSheet';
+import UndoToast from './UndoToast';
 
 const WATER = CARE_COLORS.water;
 const FERT = CARE_COLORS.fertilizer;
 const OLIVE = CARE_COLORS.check;
+const RAIN = CARE_COLORS.rain;
 
 export default function CareTab({ plant, user, household, onPlantUpdate }) {
   const [waterLogs, setWaterLogs] = useState([]);
   const [fertLogs, setFertLogs] = useState([]);
   const [checkLogs, setCheckLogs] = useState([]);
-  const [busy, setBusy] = useState(null); // 'water' | 'fertilize' | 'check'
+  const [busy, setBusy] = useState(null); // 'water' | 'rain' | 'fertilize' | 'check'
   const [showCheckPopup, setShowCheckPopup] = useState(false);
   const [confirmDouble, setConfirmDouble] = useState(null);
   const [selectedDay, setSelectedDay] = useState(null);
@@ -22,20 +25,28 @@ export default function CareTab({ plant, user, household, onPlantUpdate }) {
   const [calendarMonth, setCalendarMonth] = useState(new Date());
   const [waterInterval, setWaterInterval] = useState(plant.waterIntervalDays ?? '');
   const [fertInterval, setFertInterval] = useState(plant.fertilizerIntervalDays ?? '');
+  const [picking, setPicking] = useState(null); // { day, items: [{ kind, entry }] } when a day has several logs
+  const [editing, setEditing] = useState(null); // { kind, id, data }
+  const [toast, setToast] = useState(null);
+  const [showAllHistory, setShowAllHistory] = useState(false);
 
   useBackGuard(showCheckPopup, () => setShowCheckPopup(false));
   useBackGuard(!!confirmDouble, () => setConfirmDouble(null));
   useBackGuard(!!targetDate, () => setTargetDate(null));
+  useBackGuard(!!picking && !editing, () => setPicking(null));
 
   useSubscription('wateringLogs', 'wateredAt', plant.id, household.id, setWaterLogs);
   useSubscription('fertilizerLogs', 'fertilizedAt', plant.id, household.id, setFertLogs);
   useSubscription('checkLogs', 'checkedAt', plant.id, household.id, setCheckLogs);
 
+  // waterLogs holds both hand waterings and rain; either one resets the schedule.
+  const manualWaterLogs = waterLogs.filter(l => !isRainLog(l));
+  const rainLogs = waterLogs.filter(isRainLog);
   const lastWateredTs = waterLogs[0]?.wateredAt ?? null;
   const lastFertTs = fertLogs[0]?.fertilizedAt ?? null;
   const lastCheckTs = checkLogs[0]?.checkedAt ?? null;
 
-  const water = wateringStatus(plant, lastWateredTs, lastCheckTs);
+  const water = wateringStatus(plant, lastWateredTs, lastCheckTs, { rained: isRainLog(waterLogs[0]) });
   const fert = fertilizerStatus(plant, lastFertTs);
 
   function stampFor(date) {
@@ -48,32 +59,44 @@ export default function CareTab({ plant, user, household, onPlantUpdate }) {
 
   async function logWatering(confirmed = false) {
     if (busy) return;
-    if (!targetDate && !confirmed && waterLogs.length > 0) {
-      const latest = toDate(waterLogs[0].wateredAt);
-      if (latest && Date.now() - latest.getTime() < 60 * 60 * 1000) {
+    if (!targetDate && !confirmed && manualWaterLogs.length > 0) {
+      const minutesAgo = minutesSince(manualWaterLogs[0].wateredAt);
+      if (minutesAgo !== null && minutesAgo < 60) {
         setConfirmDouble({
           kind: 'water',
-          name: waterLogs[0].loggedBy?.displayName,
-          minutesAgo: Math.round((Date.now() - latest.getTime()) / 60000),
+          name: manualWaterLogs[0].loggedBy?.displayName,
+          minutesAgo,
         });
         return;
       }
     }
     setConfirmDouble(null);
-    setBusy('water');
+    await addWaterLog('water');
+  }
+
+  // Rain resets the schedule like a watering, but is tagged so it stays out of
+  // the watering stats and shows as its own kind on the calendar.
+  async function logRain() {
+    if (busy) return;
+    await addWaterLog('rain');
+  }
+
+  async function addWaterLog(kind) {
+    setBusy(kind);
     try {
       await addDoc(collection(db, 'wateringLogs'), {
         plantId: plant.id,
         householdId: household.id,
         wateredAt: stampFor(targetDate),
         loggedBy: loggedBy(),
+        ...(kind === 'rain' ? { source: 'rain' } : {}),
       });
       await updateDoc(doc(db, 'plants', plant.id), { nextWateringOverride: deleteField() });
       onPlantUpdate({ ...plant, nextWateringOverride: null });
       setTargetDate(null);
       setSelectedDay(null);
     } catch (err) {
-      console.error('Watering log failed', err);
+      console.error(kind === 'rain' ? 'Rain log failed' : 'Watering log failed', err);
     }
     setBusy(null);
   }
@@ -136,6 +159,15 @@ export default function CareTab({ plant, user, household, onPlantUpdate }) {
     setBusy(null);
   }
 
+  function openEntries(day, items) {
+    if (items.length === 1) {
+      const [{ kind, entry }] = items;
+      setEditing({ kind, id: entry.id, data: entry.data });
+    } else {
+      setPicking({ day, items });
+    }
+  }
+
   async function saveInterval(field, val, setLocal) {
     const n = parseInt(val, 10);
     const value = !val || isNaN(n) || n < 1 ? null : n;
@@ -148,6 +180,7 @@ export default function CareTab({ plant, user, household, onPlantUpdate }) {
     if (isAfter(startOfDay(day), startOfDay(new Date()))) return;
     const hasEntries =
       entries.water.some(e => isSameDay(e.date, day)) ||
+      entries.rain.some(e => isSameDay(e.date, day)) ||
       entries.fertilizer.some(e => isSameDay(e.date, day)) ||
       entries.check.some(e => isSameDay(e.date, day));
 
@@ -164,10 +197,15 @@ export default function CareTab({ plant, user, household, onPlantUpdate }) {
   }
 
   const entries = {
-    water: toEntries(waterLogs, 'wateredAt'),
+    water: toEntries(manualWaterLogs, 'wateredAt'),
+    rain: toEntries(rainLogs, 'wateredAt'),
     fertilizer: toEntries(fertLogs, 'fertilizedAt'),
     check: toEntries(checkLogs, 'checkedAt'),
   };
+
+  const history = ['water', 'rain', 'fertilizer', 'check']
+    .flatMap(kind => entries[kind].map(entry => ({ kind, entry })))
+    .sort((a, b) => b.entry.date - a.entry.date);
 
   const projectedWater = projectedDue(lastWateredTs, plant.waterIntervalDays, plant.nextWateringOverride, water.checkedAfterWatering);
   const projectedFert = projectedDue(lastFertTs, plant.fertilizerIntervalDays);
@@ -180,6 +218,7 @@ export default function CareTab({ plant, user, household, onPlantUpdate }) {
           title="Water"
           status={water}
           lastLog={waterLogs[0]}
+          lastLogNote={isRainLog(waterLogs[0]) ? '🌧️ rain' : null}
           accent={WATER}
         />
         <StatusCard
@@ -245,6 +284,25 @@ export default function CareTab({ plant, user, household, onPlantUpdate }) {
         </div>
       )}
 
+      {!confirmDouble && (
+        <button
+          onClick={logRain}
+          disabled={!!busy}
+          style={{
+            width: '100%', background: 'transparent', color: RAIN,
+            border: `1px dashed ${RAIN}`, borderRadius: '12px', padding: '11px',
+            fontSize: '14px', fontWeight: '600', marginTop: '-6px', marginBottom: '16px',
+            cursor: busy ? 'default' : 'pointer', opacity: busy ? 0.5 : 1,
+          }}
+        >
+          {busy === 'rain'
+            ? 'Logging…'
+            : targetDate
+              ? `🌧️ It rained on ${format(targetDate, 'MMM d')}`
+              : '🌧️ It rained (resets schedule, not a watering)'}
+        </button>
+      )}
+
       <div style={{ display: 'flex', gap: '10px', marginBottom: '20px' }}>
         <IntervalField
           label="💧 Water every"
@@ -263,13 +321,13 @@ export default function CareTab({ plant, user, household, onPlantUpdate }) {
       </div>
 
       <div style={{ display: 'flex', gap: '10px', marginBottom: '20px' }}>
-        <StatCard label={waterLogs.length === 1 ? 'Watering' : 'Waterings'} value={waterLogs.length} color={WATER} />
-        <StatCard label="Water / wk" value={avgPerWeek(waterLogs, 'wateredAt')} color={WATER} />
+        <StatCard label={manualWaterLogs.length === 1 ? 'Watering' : 'Waterings'} value={manualWaterLogs.length} color={WATER} />
+        <StatCard label="Water / wk" value={avgPerWeek(manualWaterLogs, 'wateredAt')} color={WATER} />
         <StatCard label={fertLogs.length === 1 ? 'Feeding' : 'Feedings'} value={fertLogs.length} color={FERT} />
       </div>
 
       <p style={{ color: '#6a8f6a', fontSize: '12px', margin: '0 0 10px', textAlign: 'center' }}>
-        Tap a past day to log water or fertilizer for that date
+        Tap a past day to log for that date · tap a logged day to see or edit it
       </p>
 
       <CareCalendar
@@ -281,7 +339,53 @@ export default function CareTab({ plant, user, household, onPlantUpdate }) {
         selectedDay={selectedDay}
         targetDate={targetDate}
         onDayTap={handleDayTap}
+        onEntriesRequest={openEntries}
       />
+
+      <History
+        items={history}
+        showAll={showAllHistory}
+        onToggleAll={() => setShowAllHistory(v => !v)}
+        onOpen={({ kind, entry }) => setEditing({ kind, id: entry.id, data: entry.data })}
+      />
+
+      {editing && (
+        <EditLogSheet
+          log={editing}
+          onClose={() => { setEditing(null); setPicking(null); setSelectedDay(null); }}
+          onDeleted={(undo, meta) => setToast({ text: `${meta.label} deleted`, undo })}
+        />
+      )}
+      <UndoToast toast={toast} onDone={() => setToast(null)} />
+
+      {picking && !editing && (
+        <div
+          style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.75)', zIndex: 200, display: 'flex', alignItems: 'flex-end' }}
+          onClick={() => setPicking(null)}
+        >
+          <div
+            style={{ background: '#1a2e1a', borderRadius: '20px 20px 0 0', padding: '24px', width: '100%', boxSizing: 'border-box' }}
+            onClick={e => e.stopPropagation()}
+          >
+            <h3 style={{ color: '#fff', margin: '0 0 4px', fontSize: '18px' }}>
+              {format(picking.day, 'EEEE, MMM d')}
+            </h3>
+            <p style={{ color: '#a8c5a0', margin: '0 0 16px', fontSize: '13px' }}>Which one?</p>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+              {picking.items.map(item => (
+                <LogRow
+                  key={item.entry.id}
+                  item={item}
+                  onClick={() => setEditing({ kind: item.kind, id: item.entry.id, data: item.entry.data })}
+                />
+              ))}
+              <button onClick={() => setPicking(null)} style={{ ...checkOptionBtn, background: 'transparent', border: '1px solid #2d4a2d', justifyContent: 'center' }}>
+                <span style={{ color: '#a8c5a0', fontSize: '15px' }}>Cancel</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {showCheckPopup && (
         <div
@@ -333,9 +437,14 @@ function useSubscription(collectionName, dateField, plantId, householdId, setter
   }, [collectionName, dateField, plantId, householdId, setter]);
 }
 
+function minutesSince(ts) {
+  const d = toDate(ts);
+  return d ? Math.round((Date.now() - d.getTime()) / 60000) : null;
+}
+
 function toEntries(logs, dateField) {
   return logs
-    .map(l => ({ id: l.id, date: toDate(l[dateField]), by: l.loggedBy?.displayName }))
+    .map(({ id, ...data }) => ({ id, data, date: toDate(data[dateField]), by: data.loggedBy?.displayName }))
     .filter(e => e.date);
 }
 
@@ -360,7 +469,56 @@ function avgPerWeek(logs, dateField) {
   return (logs.length / weeks).toFixed(1);
 }
 
-function StatusCard({ icon, title, status, lastLog, accent }) {
+const HISTORY_PREVIEW = 5;
+
+function History({ items, showAll, onToggleAll, onOpen }) {
+  if (!items.length) return null;
+  const shown = showAll ? items : items.slice(0, HISTORY_PREVIEW);
+  return (
+    <div style={{ marginTop: '20px' }}>
+      <h2 style={{ margin: '0 0 8px', fontSize: '13px', fontWeight: '700', color: '#a8c5a0', letterSpacing: '.04em' }}>
+        HISTORY
+      </h2>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+        {shown.map(item => (
+          <LogRow key={`${item.kind}-${item.entry.id}`} item={item} onClick={() => onOpen(item)} />
+        ))}
+      </div>
+      {items.length > HISTORY_PREVIEW && (
+        <button
+          onClick={onToggleAll}
+          style={{ width: '100%', marginTop: '8px', background: 'none', border: 'none', color: '#a8e080', fontSize: '13px', padding: '10px', cursor: 'pointer' }}
+        >
+          {showAll ? 'Show less' : `Show all ${items.length}`}
+        </button>
+      )}
+    </div>
+  );
+}
+
+function LogRow({ item, onClick }) {
+  const meta = ENTRY_META[item.kind];
+  const d = item.entry.date;
+  const when = isToday(d) ? `Today ${format(d, 'h:mm')}` : format(d, 'EEE MMM d');
+  return (
+    <button
+      onClick={onClick}
+      style={{
+        display: 'flex', alignItems: 'center', gap: '12px', minHeight: '52px', padding: '0 12px',
+        background: '#1a2e1a', border: '1px solid #2d4a2d', borderRadius: '12px',
+        color: '#e8f2e0', textAlign: 'left', cursor: 'pointer', width: '100%', boxSizing: 'border-box',
+      }}
+    >
+      <span style={{ width: '8px', height: '8px', borderRadius: '4px', background: meta.color, flexShrink: 0 }} />
+      <span style={{ flex: 1, fontSize: '14px', fontWeight: '600' }}>{meta.icon} {meta.past}</span>
+      <span style={{ fontSize: '12px', color: '#a8c5a0', whiteSpace: 'nowrap' }}>
+        {when} · {item.entry.by || 'Someone'}
+      </span>
+    </button>
+  );
+}
+
+function StatusCard({ icon, title, status, lastLog, lastLogNote, accent }) {
   const isToday_ = status.daysAgo === 0;
   return (
     <div style={{
@@ -379,7 +537,7 @@ function StatusCard({ icon, title, status, lastLog, accent }) {
         {status.daysAgo === null
           ? 'no history'
           : `last: ${status.daysAgo === 0 ? 'today' : status.daysAgo === 1 ? 'yesterday' : `${status.daysAgo}d ago`}`}
-        {lastLog?.loggedBy?.displayName ? ` · ${lastLog.loggedBy.displayName}` : ''}
+        {lastLogNote ? ` · ${lastLogNote}` : lastLog?.loggedBy?.displayName ? ` · ${lastLog.loggedBy.displayName}` : ''}
       </div>
     </div>
   );

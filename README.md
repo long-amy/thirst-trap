@@ -47,11 +47,24 @@ Now that I'm building it, he files feature requests.
 - One combined calendar for watering *and* fertilizing — blue for water, pink for feed, olive for a check. Days with both get a split background plus a dot per kind
 - Per-plant intervals ("thirsty every 7 days") with projection dots for the predicted next due date
 - Back-date any entry by tapping a past day
+- Edit or delete any log: tap it in the plant's History (or on the calendar) to change what happened or which day, or delete it with Undo; the next-due date recalculates from what's left
 - **Checked** as a first-class action, distinct from watering — "I looked, it's still damp" pushes the schedule without falsely recording a watering
-- Batch logging: long-press to multi-select, then water/check/feed a whole shelf at once
+- **Rained** for outdoor plants — resets the watering schedule like a watering does, but shows in slate on the calendar and stays out of the watering counts and averages
+- Batch logging: long-press to multi-select (or Select all after filtering to a location), then water/rain/check/feed a whole shelf at once
+
+**Home: grid or list**
+- Switch between photo cards and a compact list; each phone remembers its own choice
+- List rows have a water drop: tap to water now (with Undo), hold for checked / fed / rained / a past date
+- Room chips can be combined (Front Yard + Back patio), are remembered per phone, and carry into the Thirst Quencher
+
+**Plant doctor**
+- Simple on-phone rules over your own logs suggest a better watering interval, inline on the list row, and always say why
+- Nothing changes until you tap Apply; Dismiss mutes that plant's suggestions for 30 days
 
 **Thirst Quencher**
 - A checklist view for a watering round, with sound and haptics as you tick plants off
+- **Water all** on any section logs the whole group in one tap, with Undo for a few seconds
+- **Month** view: what's due each day (water, feed, overdue) projected from each plant's schedule, and what was logged on past days
 - Group **by day** (Overdue / Today / Tomorrow / weekday, with everything past a week collapsed into Later) or **by room**
 - Within a day, plants sort by room so you're not criss-crossing the house
 
@@ -62,7 +75,8 @@ Now that I'm building it, he files feature requests.
 - Top-level Families screen showing the lineage tree, plus a per-plant Family tab
 
 **Archiving**
-- Archive with a reason (re-potted, propagated, given away, sold, died, other) and an optional note
+- Archive with a reason (end of season, re-potted, propagated, given away, sold, died, other) and an optional note
+- End of season in one go: multi-select the outdoor plants and archive them together; in spring, filter the archive by reason, Select all, Unarchive
 - Archived plants leave the grid, the Thirst Quencher and the reminder notifications, but keep every log, photo and family event
 - Reversible at any time
 

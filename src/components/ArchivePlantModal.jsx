@@ -1,11 +1,16 @@
 import { useState } from 'react';
-import { doc, updateDoc, serverTimestamp } from 'firebase/firestore';
+import { doc, writeBatch, serverTimestamp } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import { ARCHIVE_REASONS } from '../lib/archive';
 import { useBackGuard } from '../hooks/useBackGuard';
 
-export default function ArchivePlantModal({ plant, user, onClose, onArchived }) {
-  const [reason, setReason] = useState(null);
+// Archives one plant (`plant`) or several at once (`plants`, e.g. putting the
+// outdoor pots away at the end of the season). Bulk archiving starts with the
+// "End of season" reason picked.
+export default function ArchivePlantModal({ plant, plants, user, onClose, onArchived, defaultReason = null }) {
+  const targets = plants || [plant];
+  const bulk = targets.length > 1;
+  const [reason, setReason] = useState(defaultReason);
   const [note, setNote] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -23,8 +28,11 @@ export default function ArchivePlantModal({ plant, user, onClose, onArchived }) 
         archiveNote: note.trim() || null,
         archivedBy: user.displayName?.split(' ')[0] || 'Someone',
       };
-      await updateDoc(doc(db, 'plants', plant.id), patch);
-      onArchived?.({ ...plant, ...patch, archivedAt: new Date() });
+      const batch = writeBatch(db);
+      targets.forEach(p => batch.update(doc(db, 'plants', p.id), patch));
+      await batch.commit();
+      if (!bulk) onArchived?.({ ...plant, ...patch, archivedAt: new Date() });
+      else onArchived?.();
       onClose();
     } catch (err) {
       console.error('Archive failed', err);
@@ -46,12 +54,12 @@ export default function ArchivePlantModal({ plant, user, onClose, onArchived }) 
         onClick={e => e.stopPropagation()}
       >
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
-          <h2 style={{ color: '#fff', margin: 0, fontSize: '18px' }}>📦 Archive {plant.name}</h2>
+          <h2 style={{ color: '#fff', margin: 0, fontSize: '18px' }}>📦 Archive {bulk ? `${targets.length} plants` : targets[0].name}</h2>
           <button onClick={onClose} style={{ background: 'none', border: 'none', color: '#a8c5a0', fontSize: '24px', cursor: 'pointer' }}>×</button>
         </div>
         <p style={{ color: '#a8c5a0', fontSize: '13px', margin: '0 0 20px', lineHeight: 1.5 }}>
-          It'll drop out of your plant grid, the Thirst Quencher, and reminders — but every log,
-          photo and family event is kept. You can unarchive it any time.
+          {bulk ? 'They' : "It"}'ll drop out of your plant grid, the Thirst Quencher, and reminders — but every log,
+          photo and family event is kept. You can unarchive {bulk ? 'them' : 'it'} any time.
         </p>
 
         <label style={labelStyle}>Reason (optional)</label>
@@ -80,7 +88,7 @@ export default function ArchivePlantModal({ plant, user, onClose, onArchived }) 
           value={note}
           onChange={e => setNote(e.target.value)}
           rows={2}
-          placeholder="e.g. gave it to Sam, root rot took it, split into 3"
+          placeholder={bulk ? 'e.g. brought in for winter, back out in April' : 'e.g. gave it to Sam, root rot took it, split into 3'}
           style={{ ...inputStyle, resize: 'none', fontFamily: 'inherit' }}
         />
 
@@ -94,7 +102,7 @@ export default function ArchivePlantModal({ plant, user, onClose, onArchived }) 
             borderRadius: '12px', padding: '14px', fontSize: '16px', fontWeight: '700', cursor: 'pointer',
           }}
         >
-          {saving ? 'Archiving…' : '📦 Archive plant'}
+          {saving ? 'Archiving…' : bulk ? `📦 Archive ${targets.length} plants` : '📦 Archive plant'}
         </button>
       </div>
     </div>
