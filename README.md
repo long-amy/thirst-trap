@@ -159,7 +159,7 @@ src/
 
 - All plant and log data is scoped to a `householdId`; Firestore and Storage rules enforce that scope, covered by emulator tests in [`test/rules.test.mjs`](test/rules.test.mjs)
 - Households are capped at 10 members, enforced in the security rules rather than only in the UI
-- Deploys run from GitHub Actions (lint, unit and emulator tests, then `firebase deploy`); see [`docs/DEPLOY.md`](docs/DEPLOY.md)
+- Deploys can be run by hand from GitHub Actions once set up (lint, unit and emulator tests, then `firebase deploy`); see [`docs/DEPLOY.md`](docs/DEPLOY.md)
 
 ---
 

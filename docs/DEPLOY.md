@@ -1,6 +1,6 @@
 # Deploying
 
-Pushes to `main` (or a manual run of the **Deploy** workflow) lint, test, build and run
+A manual run of the **Deploy** workflow (pushes do not start it) will lint, test, build and run
 `firebase deploy` to project `thirst-trap-15acc`, authenticating via GitHub OIDC
 (Workload Identity Federation). No long-lived keys are stored.
 
