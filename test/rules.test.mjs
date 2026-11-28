@@ -24,6 +24,7 @@ await env.withSecurityRulesDisabled(async ctx => {
   await setDoc(doc(db, 'users/stranger'), { householdId: HOUSE_B });
   await setDoc(doc(db, 'households', HOUSE_A), { name: 'Amy', members: ['amy', 'pujan'] });
   await setDoc(doc(db, 'households', HOUSE_B), { name: 'Other', members: ['stranger'] });
+  await setDoc(doc(db, 'households', 'FULL10'), { name: 'Full', members: Array.from({ length: 10 }, (_, i) => 'm' + i) });
   await setDoc(doc(db, 'plants/plantA'), { householdId: HOUSE_A, name: 'Alma' });
   await setDoc(doc(db, 'plants/plantB'), { householdId: HOUSE_B, name: 'Bruno' });
   await setDoc(doc(db, 'wateringLogs/logA'), { householdId: HOUSE_A, plantId: 'plantA' });
@@ -72,6 +73,7 @@ await check('signed-out CANNOT read households', () => assertFails(getDoc(doc(an
 
 console.log('\n--- invite-code join flow still works ---');
 const newbie = env.authenticatedContext('newbie').firestore();
+const intruder2 = env.authenticatedContext('intruder2').firestore();
 await check('a signed-in user can GET a household by its invite code', () =>
   assertSucceeds(getDoc(doc(newbie, 'households/' + HOUSE_B))));
 await check('but CANNOT enumerate households', () =>
@@ -82,8 +84,13 @@ await check('newbie CANNOT rename a household while joining', () =>
   assertFails(updateDoc(doc(newbie, 'households/' + HOUSE_B), { members: ['stranger', 'newbie'], name: 'Mine' })));
 await check('newbie can join a household with room (adds self)', () =>
   assertSucceeds(updateDoc(doc(newbie, 'households/' + HOUSE_B), { members: ['stranger', 'newbie'] })));
-await check('newbie CANNOT join a FULL household', () =>
-  assertFails(updateDoc(doc(newbie, 'households/' + HOUSE_A), { members: ['amy', 'pujan', 'newbie'] })));
+await check('newbie CANNOT join a FULL (10-member) household', () =>
+  assertFails(updateDoc(doc(newbie, 'households/FULL10'),
+    { members: [...Array.from({ length: 10 }, (_, i) => 'm' + i), 'newbie'] })));
+await check('newbie can join a household that already has 2 members (cap is 10)', () =>
+  assertSucceeds(updateDoc(doc(newbie, 'households/' + HOUSE_A), { members: ['amy', 'pujan', 'newbie'] })));
+await check('a joiner CANNOT add someone else along with themselves', () =>
+  assertFails(updateDoc(doc(intruder2, 'households/' + HOUSE_B), { members: ['stranger', 'newbie', 'intruder2', 'extra'] })));
 await check('newbie can create their own household', () =>
   assertSucceeds(setDoc(doc(newbie, 'households/CCC333'), { name: 'New', members: ['newbie'] })));
 await check('newbie CANNOT create a household owned by someone else', () =>

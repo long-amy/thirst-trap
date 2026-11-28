@@ -137,7 +137,7 @@ src/
 ## Notes
 
 - All plant and log data is scoped to a `householdId`; Firestore and Storage rules enforce that scope, covered by emulator tests in [`test/rules.test.mjs`](test/rules.test.mjs)
-- Households are capped at 2 members, enforced in the security rules rather than only in the UI
+- Households are capped at 10 members, enforced in the security rules rather than only in the UI
 
 ---
 

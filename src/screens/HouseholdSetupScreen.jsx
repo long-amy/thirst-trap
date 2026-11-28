@@ -2,6 +2,9 @@ import { useState } from 'react';
 import { doc, setDoc, getDoc, updateDoc, arrayUnion, serverTimestamp } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 
+// Mirrors the cap in firestore.rules (households update rule).
+const MAX_MEMBERS = 10;
+
 export default function HouseholdSetupScreen({ user }) {
   const [mode, setMode] = useState(null); // 'create' | 'join'
   const [inviteCode, setInviteCode] = useState('');
@@ -45,7 +48,7 @@ export default function HouseholdSetupScreen({ user }) {
       const snap = await getDoc(householdRef);
       if (!snap.exists()) { setError('Invite code not found'); setLoading(false); return; }
       const data = snap.data();
-      if (data.members.length >= 2) { setError('This household is full (max 2 members)'); setLoading(false); return; }
+      if (data.members.length >= MAX_MEMBERS) { setError(`This household is full (max ${MAX_MEMBERS} members)`); setLoading(false); return; }
       if (data.members.includes(user.uid)) { setError('You\'re already in this household'); setLoading(false); return; }
       await updateDoc(householdRef, { members: arrayUnion(user.uid) });
       await setDoc(doc(db, 'users', user.uid), {
