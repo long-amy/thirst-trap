@@ -47,7 +47,7 @@ async function latestByPlant({ collection, tsField }) {
     const ts = d.get(tsField);
     if (!plantId || !ts || typeof ts.toMillis !== 'function') continue;
     const cur = latest.get(plantId);
-    if (!cur || ts.toMillis() > cur.toMillis()) latest.set(plantId, ts);
+    if (!cur || ts.toMillis() > cur.ts.toMillis()) latest.set(plantId, { ts, rain: d.get('source') === 'rain' });
   }
   return latest;
 }
@@ -66,7 +66,16 @@ for (const plantDoc of plantsSnap.docs) {
   const update = {};
   const rows = [];
   SOURCES.forEach((src, i) => {
-    const want = maps[i].get(plantDoc.id) ?? null;
+    const newest = maps[i].get(plantDoc.id) ?? null;
+    const want = newest?.ts ?? null;
+    // The newest watering may have been rain (wateringLogs with source: 'rain').
+    if (src.collection === 'wateringLogs') {
+      const rain = !!newest?.rain;
+      if (plantDoc.get('lastWateredRain') !== rain) {
+        update.lastWateredRain = rain;
+        rows.push(`lastWateredRain: ${plantDoc.get('lastWateredRain') ?? '(missing)'} -> ${rain}`);
+      }
+    }
     // null (not a missing field) means "never": the reminder function treats a
     // missing field as "not backfilled yet" and falls back to querying logs.
     const present = plantDoc.get(src.field) !== undefined;
