@@ -4,6 +4,7 @@
   "description": "Plant watering tracker",
   "start_url": "/",
   "display": "standalone",
+  "orientation": "any",
   "background_color": "#0f1f0f",
   "theme_color": "#0f1f0f",
   "icons": [

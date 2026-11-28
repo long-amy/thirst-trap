@@ -2,6 +2,9 @@ import { useState } from 'react';
 import { doc, setDoc, getDoc, updateDoc, arrayUnion, serverTimestamp } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 
+// Households hold up to 10 people (firestore.rules enforces the same cap).
+const MAX_MEMBERS = 10;
+
 export default function HouseholdSetupScreen({ user }) {
   const [mode, setMode] = useState(null); // 'create' | 'join'
   const [inviteCode, setInviteCode] = useState('');
@@ -45,7 +48,7 @@ export default function HouseholdSetupScreen({ user }) {
       const snap = await getDoc(householdRef);
       if (!snap.exists()) { setError('Invite code not found'); setLoading(false); return; }
       const data = snap.data();
-      if (data.members.length >= 2) { setError('This household is full (max 2 members)'); setLoading(false); return; }
+      if (data.members.length >= MAX_MEMBERS) { setError(`This household is full (max ${MAX_MEMBERS} members)`); setLoading(false); return; }
       if (data.members.includes(user.uid)) { setError('You\'re already in this household'); setLoading(false); return; }
       await updateDoc(householdRef, { members: arrayUnion(user.uid) });
       await setDoc(doc(db, 'users', user.uid), {
@@ -99,7 +102,7 @@ export default function HouseholdSetupScreen({ user }) {
       {mode === 'create' && (
         <div style={{ marginTop: '8px' }}>
           <p style={{ color: '#a8c5a0', fontSize: '14px', marginBottom: '16px' }}>
-            You'll get a 6-character invite code to share with your plant partner.
+            You'll get a 6-character invite code to share with the people you garden with.
           </p>
           <button onClick={handleCreate} disabled={loading} style={primaryBtn}>
             {loading ? 'Creating...' : 'Create household'}

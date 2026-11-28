@@ -5,7 +5,7 @@
 import { toDate, calendarDaysBetween } from './dates';
 
 export const MUTE_DAYS = 30;
-const WINDOW_DAYS = 90; // only recent habits count
+export const WINDOW_DAYS = 90; // only recent habits count
 const MIN_GAPS = 3; // need at least this many gaps between waterings
 const MAX_GAPS = 5;
 

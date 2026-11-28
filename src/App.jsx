@@ -5,11 +5,14 @@ import HouseholdSetupScreen from './screens/HouseholdSetupScreen';
 import HomeScreen from './screens/HomeScreen';
 import FamiliesScreen from './screens/FamiliesScreen';
 import PlantDetailScreen from './screens/PlantDetailScreen';
+import DashboardScreen from './screens/DashboardScreen';
 import BottomNav from './components/BottomNav';
 import { useBackGuard } from './hooks/useBackGuard';
+import { useDashboardMode } from './hooks/useDashboardMode';
 
 export default function App() {
   const { user, household, loading } = useAuth();
+  const { dashboard, canDashboard, setMode } = useDashboardMode(!!user && !!household);
   const [tab, setTab] = useState('plants');
   const [selectedPlant, setSelectedPlant] = useState(null);
 
@@ -36,6 +39,9 @@ export default function App() {
   if (!user) return <LoginScreen />;
   if (!household) return <HouseholdSetupScreen user={user} />;
 
+  // Wide landscape screens (the wall tablet) get the dashboard instead of the tabs
+  if (dashboard) return <DashboardScreen user={user} household={household} onOpenApp={() => setMode('app')} />;
+
   if (selectedPlant) return (
     <PlantDetailScreen
       plant={selectedPlant}
@@ -54,6 +60,7 @@ export default function App() {
           user={user}
           household={household}
           onSelectPlant={setSelectedPlant}
+          onOpenDashboard={canDashboard ? () => setMode('dashboard') : undefined}
         />
       ) : (
         <FamiliesScreen

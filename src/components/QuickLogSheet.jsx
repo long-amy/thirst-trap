@@ -27,7 +27,7 @@ export default function QuickLogSheet({ plant, onLog, onClose }) {
 
   return (
     <div
-      style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.6)', zIndex: 250, display: 'flex', alignItems: 'flex-end' }}
+      style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.6)', zIndex: 250, display: 'flex', alignItems: 'flex-end', justifyContent: 'center' }}
       onClick={onClose}
     >
       <div
@@ -35,7 +35,7 @@ export default function QuickLogSheet({ plant, onLog, onClose }) {
         aria-label={`Log care for ${plant.name}`}
         onClick={e => e.stopPropagation()}
         style={{
-          width: '100%', boxSizing: 'border-box', background: '#1a2e1a', borderTop: '1px solid #2d4a2d',
+          width: '100%', maxWidth: '520px', boxSizing: 'border-box', background: '#1a2e1a', borderTop: '1px solid #2d4a2d',
           borderRadius: '20px 20px 0 0', padding: '10px 16px 24px',
           display: 'flex', flexDirection: 'column', gap: '14px',
           fontFamily: 'system-ui, -apple-system, sans-serif', color: '#e8f2e0',

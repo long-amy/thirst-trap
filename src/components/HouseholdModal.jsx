@@ -77,7 +77,7 @@ export default function HouseholdModal({ household, onClose }) {
           </button>
         </div>
         <p style={{ color: '#6a8f6a', fontSize: '12px', marginTop: '8px' }}>
-          Share this code with your plant partner to join your household.
+          Share this code with the people you garden with to join your household.
         </p>
       </div>
     </div>

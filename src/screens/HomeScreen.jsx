@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { collection, query, where, onSnapshot, writeBatch, doc, updateDoc, deleteField, Timestamp } from 'firebase/firestore';
+import { collection, query, where, onSnapshot, writeBatch, doc, deleteField } from 'firebase/firestore';
 import { signOut } from 'firebase/auth';
 import { db, auth } from '../lib/firebase';
 import AddPlantModal from '../components/AddPlantModal';
@@ -9,12 +9,15 @@ import NotificationSettings from '../components/NotificationSettings';
 import ArchivePlantModal from '../components/ArchivePlantModal';
 import QuickLogSheet from '../components/QuickLogSheet';
 import UndoToast from '../components/UndoToast';
+import DoctorCard from '../components/DoctorCard';
 import { logCare } from '../lib/careLogs';
-import { suggestInterval, MUTE_DAYS } from '../lib/doctor';
-import { wateringStatus, thirstScore, isRainLog, toDate, ENTRY_META, CARE_COLORS } from '../lib/dates';
+import { suggestInterval } from '../lib/doctor';
+import { applySuggestion, dismissSuggestion } from '../lib/doctorActions';
+import { wateringStatus, thirstScore, todayISO, ENTRY_META, CARE_COLORS } from '../lib/dates';
 import { archiveReasonLabel, archiveReason } from '../lib/archive';
 import { useBackGuard } from '../hooks/useBackGuard';
 import { useLongPress, noSelect } from '../hooks/useLongPress';
+import { useDoctorHistory } from '../hooks/useDoctorHistory';
 
 const OLIVE = CARE_COLORS.check;
 const RAIN = CARE_COLORS.rain;
@@ -37,19 +40,13 @@ const SORT_OPTIONS = [
   { key: 'recent', label: '🆕 Recent' },
 ];
 
-export default function HomeScreen({ user, household, onSelectPlant }) {
+export default function HomeScreen({ user, household, onSelectPlant, onOpenDashboard }) {
   const [plants, setPlants] = useState([]);
   const [search, setSearch] = useState('');
   const [showAdd, setShowAdd] = useState(false);
-  const [lastWatered, setLastWatered] = useState({});
-  const [lastWasRain, setLastWasRain] = useState({});
-  const [lastChecked, setLastChecked] = useState({});
   const [sort, setSort] = useState('thirstiest');
   const [view, setView] = useState(() => localStorage.getItem(VIEW_KEY) === 'list' ? 'list' : 'grid');
   const [rooms, setRooms] = useState(loadRooms);
-  const [waterHistory, setWaterHistory] = useState({}); // plantId -> [{ date, rain }] newest first
-  const [checkHistory, setCheckHistory] = useState({}); // plantId -> [Date] newest first
-  const [lastFertilized, setLastFertilized] = useState({});
   const [quickLog, setQuickLog] = useState(null); // plant whose drop was held
   const [toast, setToast] = useState(null);
   const [showArchived, setShowArchived] = useState(false);
@@ -80,63 +77,10 @@ export default function HomeScreen({ user, household, onSelectPlant }) {
     });
   }, [household]);
 
-  useEffect(() => {
-    if (!household) return;
-    const q = query(collection(db, 'wateringLogs'), where('householdId', '==', household.id));
-    return onSnapshot(q, snap => {
-      const map = {};
-      const rain = {};
-      const history = {};
-      snap.docs.forEach(d => {
-        const data = d.data();
-        const { plantId, wateredAt } = data;
-        const seconds = wateredAt?.seconds ?? 0;
-        if (!map[plantId] || seconds > (map[plantId]?.seconds ?? 0)) {
-          map[plantId] = wateredAt;
-          rain[plantId] = isRainLog(data);
-        }
-        const date = toDate(wateredAt);
-        if (date) (history[plantId] ||= []).push({ date, rain: isRainLog(data) });
-      });
-      Object.values(history).forEach(list => list.sort((a, b) => b.date - a.date));
-      setLastWatered(map);
-      setLastWasRain(rain);
-      setWaterHistory(history);
-    });
-  }, [household]);
-
-  useEffect(() => {
-    if (!household) return;
-    const q = query(collection(db, 'checkLogs'), where('householdId', '==', household.id));
-    return onSnapshot(q, snap => {
-      const map = {};
-      const history = {};
-      snap.docs.forEach(d => {
-        const { plantId, checkedAt } = d.data();
-        const seconds = checkedAt?.seconds ?? 0;
-        if (!map[plantId] || seconds > (map[plantId]?.seconds ?? 0)) map[plantId] = checkedAt;
-        const date = toDate(checkedAt);
-        if (date) (history[plantId] ||= []).push(date);
-      });
-      Object.values(history).forEach(list => list.sort((a, b) => b - a));
-      setLastChecked(map);
-      setCheckHistory(history);
-    });
-  }, [household]);
-
-  useEffect(() => {
-    if (!household) return;
-    const q = query(collection(db, 'fertilizerLogs'), where('householdId', '==', household.id));
-    return onSnapshot(q, snap => {
-      const map = {};
-      snap.docs.forEach(d => {
-        const { plantId, fertilizedAt } = d.data();
-        const seconds = fertilizedAt?.seconds ?? 0;
-        if (!map[plantId] || seconds > (map[plantId]?.seconds ?? 0)) map[plantId] = fertilizedAt;
-      });
-      setLastFertilized(map);
-    });
-  }, [household]);
+  // Each plant carries lastWateredAt / lastWateredRain / lastCheckedAt, so Home never
+  // listens to the log history. Only the plant doctor (list view) reads recent
+  // history, once, cached for ten minutes.
+  const { waterHistory, checkHistory } = useDoctorHistory(household?.id, view === 'list');
 
   const activePlants = plants.filter(p => !p.archived);
   const archivedPlants = plants.filter(p => p.archived);
@@ -163,8 +107,8 @@ export default function HomeScreen({ user, household, onSelectPlant }) {
     if (sort === 'recent') return filtered;
     return [...filtered].sort(
       (a, b) =>
-        thirstScore(b, lastWatered[b.id], lastChecked[b.id]) -
-        thirstScore(a, lastWatered[a.id], lastChecked[a.id])
+        thirstScore(b, b.lastWateredAt, b.lastCheckedAt) -
+        thirstScore(a, a.lastWateredAt, a.lastCheckedAt)
     );
   }
 
@@ -194,26 +138,6 @@ export default function HomeScreen({ user, household, onSelectPlant }) {
     } catch (err) {
       console.error('Quick log failed', err);
       setToast({ text: 'Could not save. Try again.', undo: null });
-    }
-  }
-
-  // Plant doctor: Apply sets the suggested interval; Dismiss mutes the plant's
-  // suggestions for both of you for a month.
-  async function applySuggestion(plant, interval) {
-    try {
-      await updateDoc(doc(db, 'plants', plant.id), { waterIntervalDays: interval, doctorMutedUntil: deleteField() });
-    } catch (err) {
-      console.error('Apply suggestion failed', err);
-    }
-  }
-
-  async function dismissSuggestion(plant) {
-    const until = new Date();
-    until.setDate(until.getDate() + MUTE_DAYS);
-    try {
-      await updateDoc(doc(db, 'plants', plant.id), { doctorMutedUntil: Timestamp.fromDate(until) });
-    } catch (err) {
-      console.error('Dismiss suggestion failed', err);
     }
   }
 
@@ -268,7 +192,7 @@ export default function HomeScreen({ user, household, onSelectPlant }) {
   function initiateBatch(type) {
     if (!selected.size) return;
     setPendingBatchType(type);
-    setBatchDate(new Date().toISOString().split('T')[0]);
+    setBatchDate(todayISO());
     setShowBatchDatePicker(true);
   }
 
@@ -276,31 +200,19 @@ export default function HomeScreen({ user, household, onSelectPlant }) {
     if (!pendingBatchType || !batchDate || batching) return;
     setBatching(true);
     const [year, month, day] = batchDate.split('-').map(Number);
-    const loggedAt = Timestamp.fromDate(new Date(year, month - 1, day, 12, 0, 0));
-    const displayName = user.displayName?.split(' ')[0] || 'Someone';
-    const batch = writeBatch(db);
-
-    selected.forEach(plantId => {
-      if (pendingBatchType === 'water' || pendingBatchType === 'rain') {
-        const logRef = doc(collection(db, 'wateringLogs'));
-        batch.set(logRef, {
-          plantId, householdId: household.id, wateredAt: loggedAt, loggedBy: { userId: user.uid, displayName },
-          ...(pendingBatchType === 'rain' ? { source: 'rain' } : {}),
-        });
-        batch.update(doc(db, 'plants', plantId), { nextWateringOverride: deleteField() });
-      } else if (pendingBatchType === 'check') {
-        const logRef = doc(collection(db, 'checkLogs'));
-        batch.set(logRef, { plantId, householdId: household.id, checkedAt: loggedAt, loggedBy: { userId: user.uid, displayName } });
-      } else if (pendingBatchType === 'fertilize') {
-        const logRef = doc(collection(db, 'fertilizerLogs'));
-        batch.set(logRef, { plantId, householdId: household.id, fertilizedAt: loggedAt, loggedBy: { userId: user.uid, displayName } });
-      }
-    });
-
-    await batch.commit();
+    const when = new Date(year, month - 1, day);
+    const kind = pendingBatchType === 'fertilize' ? 'fertilizer' : pendingBatchType;
+    try {
+      await logCare(
+        plants.filter(p => selected.has(p.id)).map(plant => ({ plant, kind, when })),
+        { user, householdId: household.id },
+      );
+      setShowBatchDatePicker(false);
+      exitMultiSelect();
+    } catch (err) {
+      console.error('Batch log failed', err);
+    }
     setBatching(false);
-    setShowBatchDatePicker(false);
-    exitMultiSelect();
   }
 
   const displayPlants = sortedPlants();
@@ -330,6 +242,11 @@ export default function HomeScreen({ user, household, onSelectPlant }) {
                 {household.name || household.id}
               </span>
             </button>
+            {onOpenDashboard && (
+              <button onClick={onOpenDashboard} aria-label="Open dashboard" style={iconBtn}>
+                🖥️ Dashboard
+              </button>
+            )}
             <button
               onClick={() => setShowNotifSettings(true)}
               style={iconBtn}
@@ -471,9 +388,6 @@ export default function HomeScreen({ user, household, onSelectPlant }) {
             key={plant.id}
             variant={view}
             plant={plant}
-            lastWateredTs={lastWatered[plant.id]}
-            lastCheckedTs={lastChecked[plant.id]}
-            lastWasRain={!!lastWasRain[plant.id]}
             multiSelect={multiSelect}
             isSelected={selected.has(plant.id)}
             onLongPress={() => enterMultiSelect(plant.id)}
@@ -564,7 +478,7 @@ export default function HomeScreen({ user, household, onSelectPlant }) {
             <input
               type="date"
               value={batchDate}
-              max={new Date().toISOString().split('T')[0]}
+              max={todayISO()}
               onChange={e => setBatchDate(e.target.value)}
               style={{
                 width: '100%', background: '#0f1f0f', border: '1px solid #2d4a2d',
@@ -620,10 +534,6 @@ export default function HomeScreen({ user, household, onSelectPlant }) {
         <ThirstQuencher
           plants={activePlants.filter(inRooms)}
           roomsLabel={activeRooms.size ? [...activeRooms].join(' + ') : null}
-          waterHistory={waterHistory}
-          lastFertilized={lastFertilized}
-          lastWatered={lastWatered}
-          lastChecked={lastChecked}
           user={user}
           household={household}
           onClose={() => setShowQuencher(false)}
@@ -679,7 +589,7 @@ function Chip({ active, onClick, children, activeBg = '#4caf50', activeColor = '
 }
 
 function PlantTile({
-  plant, variant = 'grid', lastWateredTs, lastCheckedTs, lastWasRain, multiSelect, isSelected,
+  plant, variant = 'grid', multiSelect, isSelected,
   onLongPress, onClick, onWater, onHoldWater, suggestion, onApplySuggestion, onDismissSuggestion,
 }) {
   const [doctorOpen, setDoctorOpen] = useState(false);
@@ -688,7 +598,7 @@ function PlantTile({
   const hold = useLongPress(() => onLongPress(), 600)();
   const holdDrop = useLongPress(() => onHoldWater?.(), 500, { isolate: true })();
 
-  const status = wateringStatus(plant, lastWateredTs, lastCheckedTs, { rained: lastWasRain });
+  const status = wateringStatus(plant, plant.lastWateredAt, plant.lastCheckedAt, { rained: !!plant.lastWateredRain });
   const needsAttention = !plant.archived && (status.state === 'late' || status.state === 'never');
 
   const borderColor = plant.archived
@@ -794,31 +704,12 @@ function PlantTile({
     return (
       <div style={{ background: '#1a2e1a', border: '1px solid #8a7030', borderRadius: '12px', overflow: 'hidden' }}>
         {row}
-        <div style={{ background: '#2a2614', borderTop: '1px solid #4a4020', padding: '12px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
-          <div style={{ display: 'flex', gap: '10px', alignItems: 'flex-start' }}>
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#e0c070" strokeWidth="2" aria-hidden="true" style={{ flexShrink: 0, marginTop: '1px' }}>
-              <path d="M9 3h6M10 3v6l-5 9a2 2 0 0 0 2 3h10a2 2 0 0 0 2-3l-5-9V3" />
-            </svg>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-              <div style={{ fontSize: '14px', fontWeight: '700', color: '#e0c070' }}>{suggestion.title}</div>
-              <div style={{ fontSize: '13px', color: '#d8d0b0', lineHeight: 1.45 }}>{suggestion.reason}</div>
-            </div>
-          </div>
-          <div style={{ display: 'flex', gap: '8px' }}>
-            <button
-              onClick={() => { setDoctorOpen(false); onApplySuggestion(suggestion.interval); }}
-              style={{ flex: 1, height: '44px', borderRadius: '10px', border: 'none', background: '#e0c070', color: '#2a2614', fontWeight: '700', fontSize: '14px', cursor: 'pointer' }}
-            >
-              Apply · every {suggestion.interval} days
-            </button>
-            <button
-              onClick={() => { setDoctorOpen(false); onDismissSuggestion(); }}
-              style={{ height: '44px', padding: '0 16px', borderRadius: '10px', border: '1px solid #4a4020', background: 'transparent', color: '#d8d0b0', fontSize: '14px', cursor: 'pointer' }}
-            >
-              Dismiss
-            </button>
-          </div>
-        </div>
+        <DoctorCard
+          suggestion={suggestion}
+          style={{ borderTop: '1px solid #4a4020' }}
+          onApply={() => { setDoctorOpen(false); onApplySuggestion(suggestion.interval); }}
+          onDismiss={() => { setDoctorOpen(false); onDismissSuggestion(); }}
+        />
       </div>
     );
   }

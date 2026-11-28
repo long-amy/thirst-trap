@@ -1,8 +1,9 @@
 import { useState, useEffect } from 'react';
-import { collection, query, where, onSnapshot, addDoc, serverTimestamp, doc, updateDoc, deleteField, Timestamp } from 'firebase/firestore';
+import { collection, query, where, onSnapshot, doc, updateDoc, Timestamp } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import { format, isSameDay, isAfter, startOfDay, isToday } from 'date-fns';
 import { toDate, startOfLocalDay, wateringStatus, fertilizerStatus, isRainLog, ENTRY_META, CARE_COLORS } from '../lib/dates';
+import { logCare } from '../lib/careLogs';
 import { useBackGuard } from '../hooks/useBackGuard';
 import CareCalendar from './CareCalendar';
 import EditLogSheet from './EditLogSheet';
@@ -49,13 +50,16 @@ export default function CareTab({ plant, user, household, onPlantUpdate }) {
   const water = wateringStatus(plant, lastWateredTs, lastCheckTs, { rained: isRainLog(waterLogs[0]) });
   const fert = fertilizerStatus(plant, lastFertTs);
 
-  function stampFor(date) {
-    return date
-      ? Timestamp.fromDate(new Date(date.getFullYear(), date.getMonth(), date.getDate(), 12, 0, 0))
-      : serverTimestamp();
-  }
-
-  const loggedBy = () => ({ userId: user.uid, displayName: user.displayName?.split(' ')[0] || 'Someone' });
+  // The plant handed down from the app is a snapshot from when it was opened, so
+  // overlay the newest logs this tab is already subscribed to: logCare compares
+  // them to decide whether a back-dated log is now the latest.
+  const livePlant = () => ({
+    ...plant,
+    lastWateredAt: lastWateredTs,
+    lastWateredRain: isRainLog(waterLogs[0]),
+    lastCheckedAt: lastCheckTs,
+    lastFertilizedAt: lastFertTs,
+  });
 
   async function logWatering(confirmed = false) {
     if (busy) return;
@@ -84,14 +88,8 @@ export default function CareTab({ plant, user, household, onPlantUpdate }) {
   async function addWaterLog(kind) {
     setBusy(kind);
     try {
-      await addDoc(collection(db, 'wateringLogs'), {
-        plantId: plant.id,
-        householdId: household.id,
-        wateredAt: stampFor(targetDate),
-        loggedBy: loggedBy(),
-        ...(kind === 'rain' ? { source: 'rain' } : {}),
-      });
-      await updateDoc(doc(db, 'plants', plant.id), { nextWateringOverride: deleteField() });
+      // Also clears nextWateringOverride and updates the plant's last-care fields
+      await logCare([{ plant: livePlant(), kind, when: targetDate }], { user, householdId: household.id });
       onPlantUpdate({ ...plant, nextWateringOverride: null });
       setTargetDate(null);
       setSelectedDay(null);
@@ -117,12 +115,7 @@ export default function CareTab({ plant, user, household, onPlantUpdate }) {
     setConfirmDouble(null);
     setBusy('fertilize');
     try {
-      await addDoc(collection(db, 'fertilizerLogs'), {
-        plantId: plant.id,
-        householdId: household.id,
-        fertilizedAt: stampFor(targetDate),
-        loggedBy: loggedBy(),
-      });
+      await logCare([{ plant: livePlant(), kind: 'fertilizer', when: targetDate }], { user, householdId: household.id });
       setTargetDate(null);
       setSelectedDay(null);
     } catch (err) {
@@ -136,12 +129,7 @@ export default function CareTab({ plant, user, household, onPlantUpdate }) {
     setBusy('check');
     setShowCheckPopup(false);
     try {
-      await addDoc(collection(db, 'checkLogs'), {
-        plantId: plant.id,
-        householdId: household.id,
-        checkedAt: serverTimestamp(),
-        loggedBy: loggedBy(),
-      });
+      await logCare([{ plant: livePlant(), kind: 'check' }], { user, householdId: household.id });
       let pushDays = null;
       if (intervalAction === 'tomorrow') pushDays = 1;
       else if (intervalAction === 'cycle' && plant.waterIntervalDays) pushDays = plant.waterIntervalDays;

@@ -1,29 +1,20 @@
 import { useState, useEffect } from 'react';
-import { collection, writeBatch, doc, serverTimestamp, deleteField } from 'firebase/firestore';
-import { db } from '../lib/firebase';
 import { playWaterDrop, playCompletionChime, vibrate } from '../lib/sounds';
-import { wateringStatus, fertilizerStatus, thirstScore, startOfLocalDay, CARE_COLORS } from '../lib/dates';
+import { wateringStatus, thirstScore, CARE_COLORS } from '../lib/dates';
+import { groupByDay, groupByRoom, ELSEWHERE } from '../lib/dueGroups';
 import { logCare, undoCare } from '../lib/careLogs';
 import { useBackGuard } from '../hooks/useBackGuard';
 import UndoToast from './UndoToast';
-import {
-  format, addDays, addMonths, startOfMonth, endOfMonth, eachDayOfInterval, getDay, isSameDay, isBefore,
-} from 'date-fns';
+import MonthCalendar from './MonthCalendar';
 
-const ELSEWHERE = '📦 Elsewhere';
-// Anything further out than this collapses into one "Later" group so the list
-// doesn't turn into a wall of single-plant date headers.
-const HORIZON_DAYS = 7;
 // How long a section's "Watered N · Undo" stays undoable.
 const UNDO_MS = 6000;
 
 const WATER = CARE_COLORS.water;
-const FERT = CARE_COLORS.fertilizer;
 const LATE = CARE_COLORS.late;
 
 export default function ThirstQuencher({
-  plants, roomsLabel, lastWatered, lastChecked = {}, waterHistory = {}, lastFertilized = {},
-  user, household, onClose,
+  plants, roomsLabel, user, household, onClose,
 }) {
   const [checked, setChecked] = useState(new Set());
   const [quenching, setQuenching] = useState(false);
@@ -37,83 +28,24 @@ export default function ThirstQuencher({
   // Sections are worked out from the schedule as it was when the Quencher
   // opened. Otherwise watering a section would immediately move its plants into
   // a later one, taking the Undo button with them.
-  const [basis] = useState(() => ({ lastWatered, lastChecked, lastFertilized }));
+  // Each plant carries its own last-care fields, so freeze the plants themselves.
+  const [basis] = useState(() => new Map(plants.map(p => [p.id, p])));
 
   useBackGuard(!done, onClose);
 
-  const statusFor = plant => wateringStatus(plant, basis.lastWatered[plant.id], basis.lastChecked[plant.id]);
-  const scoreFor = plant => thirstScore(plant, basis.lastWatered[plant.id], basis.lastChecked[plant.id]);
+  const frozen = plant => basis.get(plant.id) ?? plant;
+  const statusFor = plant => {
+    const p = frozen(plant);
+    return wateringStatus(p, p.lastWateredAt, p.lastCheckedAt, { rained: !!p.lastWateredRain });
+  };
+  const scoreFor = plant => {
+    const p = frozen(plant);
+    return thirstScore(p, p.lastWateredAt, p.lastCheckedAt);
+  };
 
-  const byThirst = [...plants].sort((a, b) => scoreFor(b) - scoreFor(a));
-
-  // --- by room -------------------------------------------------------------
-  function roomGroups() {
-    const map = new Map();
-    byThirst.forEach(plant => {
-      const key = plant.location || ELSEWHERE;
-      if (!map.has(key)) map.set(key, []);
-      map.get(key).push(plant);
-    });
-    return [...map.keys()]
-      .sort((a, b) => (a === ELSEWHERE ? 1 : b === ELSEWHERE ? -1 : a.localeCompare(b)))
-      .map(key => ({
-        key: `room-${key}`,
-        title: key === ELSEWHERE ? ELSEWHERE : `📍 ${key}`,
-        subtitle: null,
-        plants: map.get(key),
-        urgent: false,
-      }));
-  }
-
-  // --- by day --------------------------------------------------------------
-  // Buckets: everything already due lands in Overdue, then one group per
-  // calendar day out to the horizon, then Later, then plants with no schedule.
-  function dayGroups() {
-    const buckets = new Map();
-    const push = (key, plant) => {
-      if (!buckets.has(key)) buckets.set(key, []);
-      buckets.get(key).push(plant);
-    };
-
-    byThirst.forEach(plant => {
-      const { state, daysUntil } = statusFor(plant);
-      if (state === 'unset') push('none', plant);
-      else if (state === 'never' || state === 'late') push('overdue', plant);
-      else if (daysUntil > HORIZON_DAYS) push('later', plant);
-      else push(`d${daysUntil}`, plant);
-    });
-
-    const today = startOfLocalDay(new Date());
-    const dayTitle = n =>
-      n === 0 ? 'Today' : n === 1 ? 'Tomorrow' : format(addDays(today, n), 'EEEE');
-
-    const order = [
-      { key: 'overdue', title: '⚠️ Overdue', subtitle: 'Should already have been watered', urgent: true, color: LATE },
-      ...Array.from({ length: HORIZON_DAYS + 1 }, (_, n) => ({
-        key: `d${n}`,
-        title: dayTitle(n),
-        subtitle: format(addDays(today, n), 'MMM d'),
-        urgent: n === 0,
-        color: n === 0 ? WATER : null,
-      })),
-      { key: 'later', title: 'Later', subtitle: `More than ${HORIZON_DAYS} days out`, urgent: false },
-      { key: 'none', title: 'No schedule', subtitle: 'No watering interval set', urgent: false },
-    ];
-
-    return order
-      .filter(g => buckets.has(g.key))
-      .map(g => ({
-        ...g,
-        // Within a day, walk room by room so you're not criss-crossing the house
-        plants: [...buckets.get(g.key)].sort(
-          (a, b) =>
-            (a.location || '￿').localeCompare(b.location || '￿') ||
-            a.name.localeCompare(b.name)
-        ),
-      }));
-  }
-
-  const sections = groupBy === 'day' ? dayGroups() : groupBy === 'room' ? roomGroups() : [];
+  const sections = groupBy === 'day'
+    ? groupByDay(plants, { statusOf: statusFor, scoreOf: scoreFor })
+    : groupBy === 'room' ? groupByRoom(plants, { scoreOf: scoreFor }) : [];
 
   function toggle(plantId) {
     if (wateredNow.has(plantId)) return;
@@ -213,20 +145,10 @@ export default function ThirstQuencher({
     if (!checked.size || quenching) return;
     setQuenching(true);
     try {
-      const batch = writeBatch(db);
-      const displayName = user.displayName?.split(' ')[0] || 'Someone';
-      checked.forEach(plantId => {
-        const logRef = doc(collection(db, 'wateringLogs'));
-        batch.set(logRef, {
-          plantId,
-          householdId: household.id,
-          wateredAt: serverTimestamp(),
-          loggedBy: { userId: user.uid, displayName },
-        });
-        // Watering supersedes any "check pushed this out" override
-        batch.update(doc(db, 'plants', plantId), { nextWateringOverride: deleteField() });
-      });
-      await batch.commit();
+      await logCare(
+        plants.filter(p => checked.has(p.id)).map(plant => ({ plant, kind: 'water' })),
+        { user, householdId: household.id },
+      );
       playCompletionChime();
       vibrate([50, 50, 100]);
       setDone(true);
@@ -315,11 +237,11 @@ export default function ThirstQuencher({
       </div>
 
       {groupBy === 'month' ? (
-        <MonthView
+        <MonthCalendar
           plants={plants}
+          household={household}
           statusFor={statusFor}
-          lastFertilized={basis.lastFertilized}
-          waterHistory={waterHistory}
+          lastFertilizedFor={plant => frozen(plant).lastFertilizedAt}
           wateredNow={wateredNow}
           onLog={logOne}
         />
@@ -493,210 +415,3 @@ function QuencherRow({ plant, status, groupBy, isChecked, isWatered, onToggle })
     </div>
   );
 }
-
-// --- Month view ----------------------------------------------------------------
-// Future days show what's due, projected forward from each plant's schedule
-// (water every N days, feed every M). Past days show what was actually logged.
-function MonthView({ plants, statusFor, lastFertilized, waterHistory, wateredNow, onLog }) {
-  const today = startOfLocalDay(new Date());
-  const [month, setMonth] = useState(startOfMonth(today));
-  const [selected, setSelected] = useState(today);
-
-  const monthStart = startOfMonth(month);
-  const monthEnd = endOfMonth(month);
-  const days = eachDayOfInterval({ start: monthStart, end: monthEnd });
-  const key = d => format(d, 'yyyy-MM-dd');
-
-  // Projected due items per day, from today to the end of the shown month.
-  const due = new Map();
-  const add = (d, item) => {
-    if (isBefore(d, monthStart) || isBefore(monthEnd, d)) return;
-    const k = key(d);
-    if (!due.has(k)) due.set(k, []);
-    due.get(k).push(item);
-  };
-  const project = (plant, interval, first, kind, late) => {
-    if (!interval) return;
-    let d = first;
-    let guard = 0;
-    while (!isBefore(monthEnd, d) && guard++ < 400) {
-      add(d, { plant, kind: late && isSameDay(d, today) ? 'late' : kind, late: late && isSameDay(d, today) ? late : 0 });
-      d = addDays(d, interval);
-    }
-  };
-  plants.forEach(plant => {
-    const w = statusFor(plant);
-    if (w.state !== 'unset') {
-      const late = w.state === 'late' ? -w.daysUntil : w.state === 'never' ? 1 : 0;
-      const first = late ? today : addDays(today, w.daysUntil);
-      project(plant, w.interval, first, 'water', late);
-    }
-    const f = fertilizerStatus(plant, lastFertilized[plant.id]);
-    if (f.interval && f.daysUntil !== null) {
-      project(plant, f.interval, f.daysUntil < 0 ? today : addDays(today, f.daysUntil), 'feed', 0);
-    }
-  });
-
-  // What was actually logged on past days (waterings and rain).
-  const plantIds = new Set(plants.map(p => p.id));
-  const byId = Object.fromEntries(plants.map(p => [p.id, p]));
-  const logged = new Map();
-  Object.entries(waterHistory).forEach(([plantId, list]) => {
-    if (!plantIds.has(plantId)) return;
-    list.forEach(({ date, rain }) => {
-      const k = key(date);
-      if (!logged.has(k)) logged.set(k, []);
-      logged.get(k).push({ plant: byId[plantId], rain });
-    });
-  });
-
-  const selPast = isBefore(selected, today);
-  const selItems = selPast ? (logged.get(key(selected)) || []) : (due.get(key(selected)) || []);
-  const selTitle = (isSameDay(selected, today) ? 'Today · ' : isSameDay(selected, addDays(today, 1)) ? 'Tomorrow · ' : '')
-    + format(selected, 'EEE MMM d');
-
-  const dot = (style) => <span style={{ width: '6px', height: '6px', borderRadius: '3px', boxSizing: 'border-box', ...style }} />;
-
-  return (
-    <div style={{ flex: 1, overflowY: 'auto', paddingBottom: '24px' }}>
-      <div style={{ padding: '8px 12px 0' }}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-          <button aria-label="Previous month" onClick={() => setMonth(m => addMonths(m, -1))} style={navBtn}>
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="M15 18l-6-6 6-6" /></svg>
-          </button>
-          <div style={{ color: '#e8f2e0', fontSize: '16px', fontWeight: '700' }}>{format(month, 'MMMM yyyy')}</div>
-          <button aria-label="Next month" onClick={() => setMonth(m => addMonths(m, 1))} style={navBtn}>
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="M9 18l6-6-6-6" /></svg>
-          </button>
-        </div>
-
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(7, minmax(0, 1fr))', fontSize: '11px', color: '#a8c5a0', textAlign: 'center', fontWeight: '600', marginBottom: '4px' }}>
-          {['S', 'M', 'T', 'W', 'T', 'F', 'S'].map((d, i) => <span key={i}>{d}</span>)}
-        </div>
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(7, minmax(0, 1fr))', gap: '4px' }}>
-          {Array.from({ length: getDay(monthStart) }, (_, i) => <span key={`pad-${i}`} />)}
-          {days.map(d => {
-            const past = isBefore(d, today);
-            const isToday = isSameDay(d, today);
-            const isSel = isSameDay(d, selected);
-            const items = past ? [] : (due.get(key(d)) || []);
-            const loggedHere = past ? (logged.get(key(d)) || []) : [];
-            const kinds = [...new Set(items.map(i => i.kind))];
-            const count = past ? loggedHere.length : items.length;
-            return (
-              <button
-                key={key(d)}
-                onClick={() => setSelected(d)}
-                aria-label={`${format(d, 'MMMM d')}, ${count} plant${count !== 1 ? 's' : ''}`}
-                style={{
-                  height: '46px', borderRadius: '10px', padding: 0, cursor: 'pointer',
-                  display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: '4px',
-                  background: isSel ? '#2d4a2d' : past ? 'transparent' : '#1a2e1a',
-                  border: `1px solid ${isSel ? '#4caf50' : isToday ? '#a8e080' : 'transparent'}`,
-                }}
-              >
-                <span style={{
-                  fontSize: '14px', fontWeight: isToday ? '700' : '500',
-                  color: past ? '#a8c5a0' : isToday ? '#a8e080' : '#e8f2e0',
-                }}>
-                  {format(d, 'd')}
-                </span>
-                <span style={{ display: 'flex', gap: '2px', height: '6px', alignItems: 'center' }}>
-                  {past
-                    ? loggedHere.length > 0 && dot({ border: '1px solid #a8c5a0' })
-                    : kinds.map(k => <span key={k}>{dot({ background: k === 'feed' ? FERT : k === 'late' ? LATE : WATER })}</span>)}
-                </span>
-              </button>
-            );
-          })}
-        </div>
-        <div style={{ display: 'flex', gap: '14px', fontSize: '11px', color: '#a8c5a0', padding: '8px 2px 0', flexWrap: 'wrap' }}>
-          <Legend color={WATER} label="Water" />
-          <Legend color={FERT} label="Feed" />
-          <Legend color={LATE} label="Overdue" />
-          <Legend outline label="Logged" />
-        </div>
-      </div>
-
-      <div style={{ marginTop: '12px', borderTop: '1px solid #2d4a2d', padding: '12px 12px 0', display: 'flex', flexDirection: 'column', gap: '6px' }}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0 4px' }}>
-          <h3 style={{ margin: 0, fontSize: '15px', fontWeight: '700', color: '#e8f2e0' }}>{selTitle}</h3>
-          <span style={{ fontSize: '12px', color: '#a8c5a0' }}>
-            {selItems.length} {selPast ? 'logged' : 'due'}
-          </span>
-        </div>
-        {selItems.length === 0 && (
-          <div style={{ color: '#6a8f6a', fontSize: '13px', padding: '8px 4px' }}>
-            {selPast ? 'Nothing logged that day.' : 'Nothing due.'}
-          </div>
-        )}
-        {selPast
-          ? selItems.map(({ plant, rain }, i) => (
-            <div key={`${plant.id}-${i}`} style={monthRow}>
-              <span style={{ width: '8px', height: '8px', borderRadius: '4px', flexShrink: 0, border: `1px solid ${rain ? CARE_COLORS.rain : '#a8c5a0'}` }} />
-              <span style={{ flex: 1, fontSize: '15px', fontWeight: '600', color: '#e8f2e0' }}>{plant.name}</span>
-              <span style={{ fontSize: '12px', color: '#a8c5a0' }}>{rain ? '🌧️ Rained' : 'Watered'}</span>
-            </div>
-          ))
-          : selItems.map(({ plant, kind, late }) => {
-            const color = kind === 'feed' ? FERT : kind === 'late' ? LATE : WATER;
-            const isFeed = kind === 'feed';
-            const doneNow = !isFeed && wateredNow.has(plant.id);
-            return (
-              <div key={`${plant.id}-${kind}`} style={monthRow}>
-                <span style={{ width: '8px', height: '8px', borderRadius: '4px', flexShrink: 0, background: color }} />
-                <span style={{ flex: 1, minWidth: 0, fontSize: '15px', fontWeight: '600', color: '#e8f2e0', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                  {plant.name}
-                </span>
-                <span style={{ fontSize: '12px', color: '#a8c5a0', whiteSpace: 'nowrap' }}>
-                  {doneNow ? 'Watered' : isFeed ? 'Feed' : kind === 'late' ? `${late} day${late !== 1 ? 's' : ''} late` : 'Water'}
-                </span>
-                <button
-                  aria-label={`${isFeed ? 'Feed' : 'Water'} ${plant.name}`}
-                  onClick={() => !doneNow && onLog(plant, isFeed ? 'fertilizer' : 'water')}
-                  style={{
-                    width: '44px', height: '44px', borderRadius: '22px', flexShrink: 0, cursor: 'pointer',
-                    display: 'flex', alignItems: 'center', justifyContent: 'center',
-                    border: `1px solid ${doneNow ? WATER : '#2d4a2d'}`,
-                    background: doneNow ? WATER : 'transparent',
-                    color: doneNow ? '#0f1f0f' : isFeed ? FERT : WATER,
-                  }}
-                >
-                  {isFeed ? (
-                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
-                      <path d="M12 21V11M12 11c0-4 3-7 8-7 0 5-3 7-8 7zM12 14c0-3-2-5-7-5 0 4 2 5 7 5z" />
-                    </svg>
-                  ) : (
-                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
-                      <path d="M12 2.7s-6 6.6-6 11.3a6 6 0 0 0 12 0c0-4.7-6-11.3-6-11.3z" />
-                    </svg>
-                  )}
-                </button>
-              </div>
-            );
-          })}
-      </div>
-    </div>
-  );
-}
-
-function Legend({ color, label, outline }) {
-  return (
-    <span style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
-      <span style={{
-        width: '7px', height: '7px', borderRadius: '4px', boxSizing: 'border-box',
-        background: outline ? 'transparent' : color, border: outline ? '1px solid #a8c5a0' : 'none',
-      }} />
-      {label}
-    </span>
-  );
-}
-
-const navBtn = {
-  width: '44px', height: '44px', border: 'none', background: 'transparent', color: '#a8c5a0',
-  display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer',
-};
-const monthRow = {
-  display: 'flex', alignItems: 'center', gap: '12px', background: '#1a2e1a',
-  border: '1px solid #2d4a2d', borderRadius: '12px', padding: '0 6px 0 12px', minHeight: '52px',
-};
