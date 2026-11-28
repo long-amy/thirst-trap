@@ -9,7 +9,7 @@ Pushes to `main` (or a manual run of the **Deploy** workflow) lint, test, build 
 ```bash
 PROJECT_ID=thirst-trap-15acc
 PROJECT_NUMBER=<PROJECT_NUMBER>      # gcloud projects describe $PROJECT_ID --format='value(projectNumber)'
-REPO=pkdes/thirst-trap2              # GITHUB_OWNER/REPO
+REPO=long-amy/thirst-trap            # GITHUB_OWNER/REPO
 SA=github-deployer
 SA_EMAIL=$SA@$PROJECT_ID.iam.gserviceaccount.com
 
