@@ -1,14 +1,10 @@
 import { useState, useRef, useEffect } from 'react';
 import { logCare, undoCare } from '../lib/logging';
 import { playWaterDrop, playCompletionChime, vibrate } from '../lib/sounds';
-import { wateringStatus, thirstScore, startOfLocalDay } from '../lib/dates';
+import { wateringStatus } from '../lib/dates';
+import { groupByDay, groupByRoom, ELSEWHERE } from '../lib/dueGroups';
 import { useBackGuard } from '../hooks/useBackGuard';
-import { format, addDays } from 'date-fns';
 
-const ELSEWHERE = '📦 Elsewhere';
-// Anything further out than this collapses into one "Later" group so the list
-// doesn't turn into a wall of single-plant date headers.
-const HORIZON_DAYS = 7;
 const UNDO_MS = 6000;
 const GROUP_KEY = 'tt:quencher-group';
 
@@ -51,77 +47,7 @@ export default function ThirstQuencher({ plants: livePlants, user, household, on
   }
 
   const statusFor = plant => wateringStatus(plant, plant.lastWateredAt, plant.lastCheckedAt);
-  const scoreFor = plant => thirstScore(plant, plant.lastWateredAt, plant.lastCheckedAt);
-
-  const byThirst = [...plants].sort((a, b) => scoreFor(b) - scoreFor(a));
-
-  // --- by room -------------------------------------------------------------
-  function roomGroups() {
-    const map = new Map();
-    byThirst.forEach(plant => {
-      const key = plant.location || ELSEWHERE;
-      if (!map.has(key)) map.set(key, []);
-      map.get(key).push(plant);
-    });
-    return [...map.keys()]
-      .sort((a, b) => (a === ELSEWHERE ? 1 : b === ELSEWHERE ? -1 : a.localeCompare(b)))
-      .map(key => ({
-        key,
-        title: key === ELSEWHERE ? ELSEWHERE : `📍 ${key}`,
-        subtitle: null,
-        plants: map.get(key),
-        urgent: false,
-      }));
-  }
-
-  // --- by day --------------------------------------------------------------
-  // Buckets: everything already due lands in Overdue, then one group per
-  // calendar day out to the horizon, then Later, then plants with no schedule.
-  function dayGroups() {
-    const buckets = new Map();
-    const push = (key, plant) => {
-      if (!buckets.has(key)) buckets.set(key, []);
-      buckets.get(key).push(plant);
-    };
-
-    byThirst.forEach(plant => {
-      const { state, daysUntil } = statusFor(plant);
-      if (state === 'unset') push('none', plant);
-      else if (state === 'never' || state === 'late') push('overdue', plant);
-      else if (daysUntil > HORIZON_DAYS) push('later', plant);
-      else push(`d${daysUntil}`, plant);
-    });
-
-    const today = startOfLocalDay(new Date());
-    const dayTitle = n =>
-      n === 0 ? 'Today' : n === 1 ? 'Tomorrow' : format(addDays(today, n), 'EEEE');
-
-    const order = [
-      { key: 'overdue', title: '⚠️ Overdue', subtitle: 'Should already have been watered', urgent: true },
-      ...Array.from({ length: HORIZON_DAYS + 1 }, (_, n) => ({
-        key: `d${n}`,
-        title: dayTitle(n),
-        subtitle: format(addDays(today, n), 'MMM d'),
-        urgent: n === 0,
-      })),
-      { key: 'later', title: 'Later', subtitle: `More than ${HORIZON_DAYS} days out`, urgent: false },
-      { key: 'none', title: 'No schedule', subtitle: 'No watering interval set', urgent: false },
-    ];
-
-    return order
-      .filter(g => buckets.has(g.key))
-      .map(g => ({
-        ...g,
-        // Within a day, walk room by room so you're not criss-crossing the house
-        plants: [...buckets.get(g.key)].sort(
-          (a, b) =>
-            (a.location || '￿').localeCompare(b.location || '￿') ||
-            a.name.localeCompare(b.name)
-        ),
-      }));
-  }
-
-  const sections = groupBy === 'day' ? dayGroups() : roomGroups();
+  const sections = groupBy === 'day' ? groupByDay(plants) : groupByRoom(plants);
 
   function toggle(plantId) {
     if (watered.has(plantId)) return;

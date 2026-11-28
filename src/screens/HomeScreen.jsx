@@ -36,7 +36,7 @@ const SORT_OPTIONS = [
   { key: 'recent', label: '🆕 Recent' },
 ];
 
-export default function HomeScreen({ user, household, onSelectPlant }) {
+export default function HomeScreen({ user, household, onSelectPlant, onOpenDashboard }) {
   const [plants, setPlants] = useState([]);
   const [search, setSearch] = useState('');
   const [showAdd, setShowAdd] = useState(false);
@@ -186,6 +186,20 @@ export default function HomeScreen({ user, household, onSelectPlant }) {
       paddingBottom: multiSelect ? `${NAV_HEIGHT + 92}px` : `${NAV_HEIGHT + 24}px`,
     }}>
       <div style={{ padding: '20px 16px 12px', position: 'sticky', top: 0, background: '#0f1f0f', zIndex: 10 }}>
+        {onOpenDashboard && (
+          <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: '8px' }}>
+            <button
+              type="button"
+              onClick={onOpenDashboard}
+              style={{
+                minHeight: '44px', padding: '0 14px', borderRadius: '10px', cursor: 'pointer',
+                background: '#1e331e', border: '1px solid #4caf50', color: '#a8e080', fontSize: '13px', fontWeight: '700',
+              }}
+            >
+              🖥 Dashboard
+            </button>
+          </div>
+        )}
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px', gap: '8px' }}>
           <h1 style={{ color: '#fff', fontSize: '24px', fontWeight: '700', margin: 0 }}>
             🌿 {household.name ? `${household.name}'s Plants` : 'My Plants'}

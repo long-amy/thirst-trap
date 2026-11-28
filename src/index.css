@@ -16,6 +16,11 @@ body {
   min-height: 100dvh;
 }
 
+/* Wall-tablet dashboard: use the whole screen instead of the phone column */
+body.tt-dashboard #root {
+  max-width: none;
+}
+
 input, textarea, button {
   font-family: inherit;
 }
