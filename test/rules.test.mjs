@@ -26,6 +26,7 @@ await env.withSecurityRulesDisabled(async ctx => {
   await setDoc(doc(db, 'users/stranger'), { householdId: HOUSE_B });
   await setDoc(doc(db, 'households', HOUSE_A), { name: 'Amy', members: ['amy', 'pujan'] });
   await setDoc(doc(db, 'households', HOUSE_B), { name: 'Other', members: ['stranger'] });
+  await setDoc(doc(db, 'households', 'FULL10'), { name: 'Full', members: Array.from({ length: 10 }, (_, i) => 'm' + i) });
   await setDoc(doc(db, 'plants/plantA'), { householdId: HOUSE_A, name: 'Alma' });
   await setDoc(doc(db, 'plants/plantB'), { householdId: HOUSE_B, name: 'Bruno' });
   await setDoc(doc(db, 'wateringLogs/logA'), { householdId: HOUSE_A, plantId: 'plantA' });
@@ -80,8 +81,9 @@ await check('but CANNOT enumerate households', () =>
   assertFails(getDocs(collection(newbie, 'households'))));
 await check('newbie can join a household with room (adds self)', () =>
   assertSucceeds(updateDoc(doc(newbie, 'households/' + HOUSE_B), { members: ['stranger', 'newbie'] })));
-await check('newbie CANNOT join a FULL household', () =>
-  assertFails(updateDoc(doc(newbie, 'households/' + HOUSE_A), { members: ['amy', 'pujan', 'newbie'] })));
+await check('newbie CANNOT join a FULL (10-member) household', () =>
+  assertFails(updateDoc(doc(newbie, 'households/FULL10'),
+    { members: [...Array.from({ length: 10 }, (_, i) => 'm' + i), 'newbie'] })));
 await check('newbie can create their own household', () =>
   assertSucceeds(setDoc(doc(newbie, 'households/CCC333'), { name: 'New', members: ['newbie'] })));
 await check('newbie CANNOT create a household owned by someone else', () =>
@@ -107,6 +109,50 @@ await check('member can still rename the household', () =>
   assertSucceeds(updateDoc(doc(amy, 'households/' + HOUSE_A), { name: 'Amy & Pujan' })));
 await check('member can remove themselves (leave)', () =>
   assertSucceeds(updateDoc(doc(pujan, 'households/' + HOUSE_A), { members: ['amy'] })));
+
+console.log('\n--- user doc: householdId must be a household that lists you ---');
+const sneak = env.authenticatedContext('sneak').firestore();
+await check('sneak CANNOT point their user doc at a household they are not in', () =>
+  assertFails(setDoc(doc(sneak, 'users/sneak'), { householdId: HOUSE_A, displayName: 'X' })));
+await check('so sneak still CANNOT read that household\'s plants', () =>
+  assertFails(getDoc(doc(sneak, 'plants/plantA'))));
+await check('amy CANNOT switch her user doc to a household she is not in', () =>
+  assertFails(updateDoc(doc(amy, 'users/amy'), { householdId: 'FULL10' })));
+await check('amy can update her notification settings', () =>
+  assertSucceeds(updateDoc(doc(amy, 'users/amy'), { 'notifications.enabled': true, 'notifications.time': 'morning' })));
+await check('amy CANNOT add arbitrary keys to her user doc', () =>
+  assertFails(updateDoc(doc(amy, 'users/amy'), { isAdmin: true })));
+await check('newbie can set householdId to a household they joined', () =>
+  assertSucceeds(setDoc(doc(newbie, 'users/newbie'), { householdId: HOUSE_B, displayName: 'N', email: 'n@x', photoURL: null })));
+await check('pujan (who left household A) can no longer read its plants', () =>
+  assertFails(getDoc(doc(pujan, 'plants/plantA'))));
+
+console.log('\n--- household cap is 10 ---');
+const ten = env.authenticatedContext('ten').firestore();
+await env.withSecurityRulesDisabled(async ctx => {
+  await setDoc(doc(ctx.firestore(), 'households', 'NINE9'), { name: 'Nine', members: Array.from({ length: 9 }, (_, i) => 'n' + i) });
+});
+await check('a 10th person can join a 9-member household', () =>
+  assertSucceeds(updateDoc(doc(ten, 'households/NINE9'), { members: [...Array.from({ length: 9 }, (_, i) => 'n' + i), 'ten'] })));
+
+console.log('\n--- care log edits ---');
+const { Timestamp } = await import('firebase/firestore');
+await env.withSecurityRulesDisabled(async ctx => {
+  await setDoc(doc(ctx.firestore(), 'wateringLogs/logEdit'),
+    { householdId: HOUSE_A, plantId: 'plantA', wateredAt: Timestamp.now(), loggedBy: { userId: 'amy' } });
+});
+await check('amy can change the date of her household\'s log', () =>
+  assertSucceeds(updateDoc(doc(amy, 'wateringLogs/logEdit'), { wateredAt: Timestamp.fromDate(new Date(2026, 0, 1, 12)) })));
+await check('amy can turn a watering into rain', () =>
+  assertSucceeds(updateDoc(doc(amy, 'wateringLogs/logEdit'), { source: 'rain' })));
+await check('amy CANNOT re-point a log at another plant', () =>
+  assertFails(updateDoc(doc(amy, 'wateringLogs/logEdit'), { plantId: 'plantB' })));
+await check('amy CANNOT rewrite who logged it', () =>
+  assertFails(updateDoc(doc(amy, 'wateringLogs/logEdit'), { loggedBy: { userId: 'pujan' } })));
+await check('amy CANNOT set the date to a non-timestamp', () =>
+  assertFails(updateDoc(doc(amy, 'wateringLogs/logEdit'), { wateredAt: 'yesterday' })));
+await check('stranger CANNOT edit amy\'s log', () =>
+  assertFails(updateDoc(doc(stranger, 'wateringLogs/logEdit'), { wateredAt: Timestamp.now() })));
 
 console.log(`\n${pass} passed, ${fail} failed\n`);
 await env.cleanup();

@@ -26,9 +26,17 @@ service cloud.firestore {
         : null;
     }
 
-    // A document belongs to me if its householdId matches mine.
+    function householdLists(householdId, uid) {
+      return exists(/databases/$(database)/documents/households/$(householdId))
+        && uid in get(/databases/$(database)/documents/households/$(householdId)).data.members;
+    }
+
+    // A document belongs to me if its householdId matches mine AND that household
+    // still lists me. The membership check means someone who has left a household
+    // loses access even though their profile still names it.
     function mine(data) {
-      return signedIn() && data.householdId != null && data.householdId == myHousehold();
+      return signedIn() && data.householdId != null && data.householdId == myHousehold()
+        && householdLists(data.householdId, request.auth.uid);
     }
 
     // Both the existing document and the incoming one must be in my household, so
@@ -40,8 +48,31 @@ service cloud.firestore {
 
     // --- users ---------------------------------------------------------------
     // You can only ever see or touch your own profile.
+    //
+    // householdId is the key to every other collection, so it can only point at a
+    // household that already lists you as a member. Without this, anyone could
+    // write a guessed invite code here and read that household without joining.
+    function userKeys() {
+      return ['householdId', 'displayName', 'email', 'photoURL', 'notifications'];
+    }
+
+    function validUserFields() {
+      let d = request.resource.data;
+      return (!('householdId' in d) || d.householdId == null
+          || householdLists(d.householdId, request.auth.uid))
+        && (!('notifications' in d) || d.notifications is map);
+    }
+
     match /users/{userId} {
-      allow read, write: if signedIn() && request.auth.uid == userId;
+      allow read, delete: if signedIn() && request.auth.uid == userId;
+      allow create: if signedIn() && request.auth.uid == userId
+        && request.resource.data.keys().hasOnly(userKeys())
+        && validUserFields();
+      // Checks changed keys only, so a legacy field on an existing profile
+      // doesn't lock its owner out of saving notification settings.
+      allow update: if signedIn() && request.auth.uid == userId
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(userKeys())
+        && validUserFields();
     }
 
     // --- households ----------------------------------------------------------
@@ -59,11 +90,11 @@ service cloud.firestore {
           && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['members']))
         // Joining: a non-member may append themselves, and nothing else. This is
         // stricter than "you end up in the list", which would also let a joiner
-        // replace an existing member. Membership is capped at 2.
+        // replace an existing member. Membership is capped at 10.
         || (!(request.auth.uid in resource.data.members)
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['members'])
           && request.resource.data.members == resource.data.members.concat([request.auth.uid])
-          && resource.data.members.size() < 2)
+          && resource.data.members.size() < 10)
         // Leaving: a member may remove themselves, and nobody else.
         || (request.auth.uid in resource.data.members
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['members'])
@@ -79,21 +110,32 @@ service cloud.firestore {
       allow delete: if mine(resource.data);
     }
 
+    // A care log can be corrected (its date, rain vs watering, who edited it) but
+    // never re-pointed at another plant or household, or re-attributed.
+    function logEditOnly(dateField) {
+      return request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly([dateField, 'source', 'editedBy', 'editedAt'])
+        && request.resource.data[dateField] is timestamp;
+    }
+
     match /wateringLogs/{logId} {
       allow read: if mine(resource.data);
-      allow create, update: if mineForWrite();
+      allow create: if mineForWrite();
+      allow update: if mineForWrite() && logEditOnly('wateredAt');
       allow delete: if mine(resource.data);
     }
 
     match /checkLogs/{logId} {
       allow read: if mine(resource.data);
-      allow create, update: if mineForWrite();
+      allow create: if mineForWrite();
+      allow update: if mineForWrite() && logEditOnly('checkedAt');
       allow delete: if mine(resource.data);
     }
 
     match /fertilizerLogs/{logId} {
       allow read: if mine(resource.data);
-      allow create, update: if mineForWrite();
+      allow create: if mineForWrite();
+      allow update: if mineForWrite() && logEditOnly('fertilizedAt');
       allow delete: if mine(resource.data);
     }
 
