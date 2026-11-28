@@ -75,7 +75,7 @@ The Anthropic key lives in Secret Manager (`firebase functions:secrets:set ANTHR
 
 ## Manual first deploy (laptop)
 
-**v2 has a required order.** The v2 app reads each plant's `lastWateredAt` /
+**v0.6 has a required order.** The v0.6 app reads each plant's `lastWateredAt` /
 `lastCheckedAt` / `lastFertilizedAt` instead of the logs. Deploy the app before
 those fields exist and every plant shows as never watered.
 
@@ -97,7 +97,7 @@ npm run build && npx firebase deploy
 # 4. Keep Artifact Registry tidy so CI's `--force` doesn't need admin rights
 npx firebase functions:artifacts:setpolicy
 
-# 5. Once BOTH phones have reloaded onto v2, re-run the backfill dry run.
+# 5. Once BOTH phones have reloaded onto v0.6, re-run the backfill dry run.
 #    An old v1 tab that logged in between won't have updated the fields.
 node scripts/backfill-last-care.mjs          # expect 0 changes; --apply if not
 ```

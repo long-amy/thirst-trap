@@ -39,7 +39,7 @@ Now that I'm building it, he files feature requests.
 ## Features
 
 **Shared household**
-- Google Sign-In; create a household or join one with a 6-character invite code
+- Google Sign-In; create a household or join one with a 6-character invite code (up to 10 people)
 - Real-time sync — a log by one person appears on the other's phone immediately
 - Every log records who did it and when
 
@@ -80,6 +80,10 @@ Now that I'm building it, he files feature requests.
 - Archived plants leave the grid, the Thirst Quencher and the reminder notifications, but keep every log, photo and family event
 - Reversible at any time
 
+**Wall-tablet dashboard**
+- On a landscape tablet the app becomes a dashboard: next 7 days, a big month view, and today's plants by room with one-tap watering and Water all
+- Keeps the screen on, rolls over at midnight, dims overnight; "Open app" switches to the normal layout
+
 **Other**
 - AI health analysis — upload a photo, get a diagnosis from Claude
 - Daily push reminders via a scheduled Cloud Function, at your chosen time and timezone
@@ -112,7 +116,8 @@ Now that I'm building it, he files feature requests.
 firestore.rules              # household-scoped Firestore rules
 storage.rules                # household-scoped Storage rules
 test/
-└── rules.test.mjs           # 23 emulator tests for the rules above
+├── rules.test.mjs           # emulator tests for the rules above
+└── careLog.test.mjs         # care-log writes run under the real rules
 functions/
 └── index.js                 # scheduled reminders + Claude proxy (callable)
 src/
@@ -134,11 +139,13 @@ src/
 ├── lib/
 │   ├── anthropic.js         # thin wrapper over the callable function
 │   ├── archive.js
+│   ├── careLogs.js          # every care write, edit, delete and undo; keeps last-care dates on each plant
 │   ├── dates.js             # single source of truth for care-schedule math
 │   ├── families.js          # lineage model + event types
 │   ├── firebase.js
 │   └── sounds.js
 └── screens/
+    ├── DashboardScreen.jsx  # landscape wall-tablet layout
     ├── FamiliesScreen.jsx
     ├── HomeScreen.jsx
     ├── HouseholdSetupScreen.jsx
@@ -151,7 +158,8 @@ src/
 ## Notes
 
 - All plant and log data is scoped to a `householdId`; Firestore and Storage rules enforce that scope, covered by emulator tests in [`test/rules.test.mjs`](test/rules.test.mjs)
-- Households are capped at 2 members, enforced in the security rules rather than only in the UI
+- Households are capped at 10 members, enforced in the security rules rather than only in the UI
+- Deploys run from GitHub Actions (lint, unit and emulator tests, then `firebase deploy`); see [`docs/DEPLOY.md`](docs/DEPLOY.md)
 
 ---
 
