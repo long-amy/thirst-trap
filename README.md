@@ -39,7 +39,7 @@ Now that I'm building it, he files feature requests.
 ## Features
 
 **Shared household**
-- Google Sign-In; create a household or join one with a 6-character invite code
+- Google Sign-In; create a household or join one with a 6-character invite code (up to 10 people)
 - Real-time sync — a log by one person appears on the other's phone immediately
 - Every log records who did it and when
 
@@ -49,11 +49,27 @@ Now that I'm building it, he files feature requests.
 - Back-date any entry by tapping a past day
 - **Checked** as a first-class action, distinct from watering — "I looked, it's still damp" pushes the schedule without falsely recording a watering
 - Batch logging: long-press to multi-select, then water/check/feed a whole shelf at once
+- **List view with one-tap watering**: tap the 💧 on a row to water, with Undo; long-press it for Check, Feed or a past date
+- Filter by several rooms at once
+- **Fix mistakes**: every water, check and feed log can be re-dated, changed to another kind, or deleted (with Undo); health logs delete along with their photo
 
 **Thirst Quencher**
 - A checklist view for a watering round, with sound and haptics as you tick plants off
 - Group **by day** (Overdue / Today / Tomorrow / weekday, with everything past a week collapsed into Later) or **by room**
 - Within a day, plants sort by room so you're not criss-crossing the house
+- **Water all** for a whole section in one tap
+
+**Calendar**
+- Its own tab: a month view with what's due on each upcoming day and what was logged on each past day
+- Tap a day to water what's due, or to open and edit what was logged
+
+**Plant doctor**
+- Suggests a longer interval when checks keep finding the soil damp, a shorter one when you keep watering early, and flags plants that are often overdue — always with the reason
+- Rule-based over your own logs, so it runs on the phone and costs nothing; Apply or Dismiss
+
+**Wall-tablet dashboard**
+- On a landscape tablet the app becomes a dashboard: next 7 days, a big month calendar, and today's plants by room with one-tap watering
+- Keeps the screen on, rolls over at midnight, dims overnight
 
 **Plant families**
 - Group a mother plant with everything propagated from it, via `familyId` + `parentPlantId`
@@ -98,7 +114,8 @@ Now that I'm building it, he files feature requests.
 firestore.rules              # household-scoped Firestore rules
 storage.rules                # household-scoped Storage rules
 test/
-└── rules.test.mjs           # 23 emulator tests for the rules above
+├── rules.test.mjs           # emulator tests for the rules above
+└── careLog.test.mjs         # care-log writes run under the real rules
 functions/
 └── index.js                 # scheduled reminders + Claude proxy (callable)
 src/
@@ -120,11 +137,15 @@ src/
 ├── lib/
 │   ├── anthropic.js         # thin wrapper over the callable function
 │   ├── archive.js
+│   ├── careLog.js           # every water/check/feed write, undo, edit, delete
 │   ├── dates.js             # single source of truth for care-schedule math
+│   ├── doctor.js            # plant doctor rules
 │   ├── families.js          # lineage model + event types
 │   ├── firebase.js
 │   └── sounds.js
 └── screens/
+    ├── CalendarScreen.jsx
+    ├── DashboardScreen.jsx  # landscape wall-tablet layout
     ├── FamiliesScreen.jsx
     ├── HomeScreen.jsx
     ├── HouseholdSetupScreen.jsx
@@ -137,6 +158,7 @@ src/
 ## Notes
 
 - All plant and log data is scoped to a `householdId`; Firestore and Storage rules enforce that scope, covered by emulator tests in [`test/rules.test.mjs`](test/rules.test.mjs)
+- Deploys run from GitHub Actions (lint, unit and emulator tests, then `firebase deploy`); see [`docs/DEPLOY.md`](docs/DEPLOY.md)
 - Households are capped at 10 members, enforced in the security rules rather than only in the UI
 
 ---
